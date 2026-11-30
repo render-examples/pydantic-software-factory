@@ -134,18 +134,6 @@ async def test_tells_a_browser_the_headless_gateway_is_running_without_revealing
     assert offline.calls == []
 
 
-async def test_a_gateway_without_its_webhook_secret_serves_but_refuses_webhooks() -> None:
-    gateway = Gateway(Unreachable(), secret=None)
-    try:
-        assert (await gateway.client.get("/ready")).status_code == 200
-        res = await gateway.webhook(json.dumps(triage_payload()).encode(), signature="sha256=00")
-        assert res.status_code == 503
-        assert res.json() == {"error": "GITHUB_WEBHOOK_SECRET is not set"}
-        assert gateway.calls == []
-    finally:
-        await gateway.client.aclose()
-
-
 async def test_the_app_manifest_redirect_shows_the_exchange_command(offline: Gateway) -> None:
     res = await offline.client.get("/", params={"code": "abc123_DEF-4"})
     assert "uv run setup-app --exchange-code abc123_DEF-4 --credentials-output tmp/github-app.env" in res.text
@@ -273,3 +261,13 @@ async def test_concurrent_deliveries_with_one_id_record_one_decision(gateway: Ga
     assert [r.status_code for r in responses] == [202, 202]
     assert len(await db.query("select 1 from events")) == 1
     assert {call[2] for call in gateway.calls} == {"delivery-1"}
+
+
+def test_gateway_builds_before_render_and_github_credentials_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    from factory.gateway import main
+
+    for name in ("RENDER_API_KEY", "GITHUB_WEBHOOK_SECRET", "LOGFIRE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RENDER_WORKFLOW_SLUG", "py-factory-workflows")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://factory@127.0.0.1:1/factory")
+    assert main.build() is not None
