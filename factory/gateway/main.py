@@ -25,7 +25,7 @@ def build() -> Any:
         warn("GITHUB_WEBHOOK_SECRET is not set; webhooks get 503 until it is")
     workflow_slug = require_env("RENDER_WORKFLOW_SLUG")
     db = create_db(require_env("DATABASE_URL"), GATEWAY_POOL_SIZE)
-    render = RenderAsync()
+    clients: list[RenderAsync] = []
 
     async def start_run(run: RunName, task_input: dict[str, Any], idempotency_key: str) -> str:
         if not clients:
