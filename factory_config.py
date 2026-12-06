@@ -16,9 +16,13 @@ CONFIG = FactoryConfig(
             base_branch="master",
             install=(
                 "uv venv /opt/factory/scratch/home/project-venv && "
-                "uv pip install --python /opt/factory/scratch/home/project-venv/bin/python -r requirements.txt"
+                "uv pip install --python /opt/factory/scratch/home/project-venv/bin/python "
+                "-r requirements-dev.txt"
             ),
-            verify=("/opt/factory/scratch/home/project-venv/bin/python -m py_compile streamlit_app.py",),
+            verify=(
+                "/opt/factory/scratch/home/project-venv/bin/python -m ruff check . && "
+                "/opt/factory/scratch/home/project-venv/bin/python -m pytest -q",
+            ),
             egress=("pypi.org", "files.pythonhosted.org"),
         ),
     },
