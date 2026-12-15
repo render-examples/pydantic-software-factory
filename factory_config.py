@@ -10,16 +10,27 @@ from factory.config_model import (
     TelemetrySettings,
 )
 
+PROJECT_VENV = "/opt/factory/scratch/home/project-venv"
+
 CONFIG = FactoryConfig(
     repos={
-        "jacobprall/streamlit-example": RepoConfig(
-            base_branch="master",
+        # The factory's own repository: the default target, so a fresh deployment works on itself.
+        # The install and verify commands mirror `make check`, minus shellcheck (not in the sandbox snapshot).
+        # Pyright's PyPI wrapper fetches Node.js from nodejs.org on first use; install warms it into the snapshot.
+        "render-examples/pydantic-software-factory": RepoConfig(
+            base_branch="main",
             install=(
-                "uv venv /opt/factory/scratch/home/project-venv && "
-                "uv pip install --python /opt/factory/scratch/home/project-venv/bin/python -r requirements.txt"
+                f"UV_PROJECT_ENVIRONMENT={PROJECT_VENV} UV_PYTHON_DOWNLOADS=never "
+                f"uv sync --frozen --no-install-project --python /opt/factory/venv/bin/python && "
+                f"{PROJECT_VENV}/bin/pyright --version"
             ),
-            verify=("/opt/factory/scratch/home/project-venv/bin/python -m py_compile streamlit_app.py",),
-            egress=("pypi.org", "files.pythonhosted.org"),
+            verify=(
+                f"{PROJECT_VENV}/bin/ruff check .",
+                f"{PROJECT_VENV}/bin/ruff format --check .",
+                f"{PROJECT_VENV}/bin/pyright --pythonpath {PROJECT_VENV}/bin/python",
+                f"{PROJECT_VENV}/bin/python -m pytest -q",
+            ),
+            egress=("pypi.org", "files.pythonhosted.org", "nodejs.org"),
         ),
     },
     labels=Labels(

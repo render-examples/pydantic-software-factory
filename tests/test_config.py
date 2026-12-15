@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -43,6 +44,29 @@ def test_the_deployment_config_is_valid() -> None:
     import factory_config
 
     assert factory_config.CONFIG.repos
+
+
+def test_the_default_repository_is_the_factory_itself_and_verifies_like_make_check() -> None:
+    import factory_config
+
+    assert list(factory_config.CONFIG.repos) == ["render-examples/pydantic-software-factory"]
+    repo = factory_config.CONFIG.repos["render-examples/pydantic-software-factory"]
+    venv = factory_config.PROJECT_VENV
+    assert venv == "/opt/factory/scratch/home/project-venv"
+    assert repo.base_branch == "main"
+    assert repo.install is not None
+    assert f"UV_PROJECT_ENVIRONMENT={venv} " in repo.install
+    assert "uv sync --frozen" in repo.install
+    assert repo.verify == (
+        f"{venv}/bin/ruff check .",
+        f"{venv}/bin/ruff format --check .",
+        f"{venv}/bin/pyright --pythonpath {venv}/bin/python",
+        f"{venv}/bin/python -m pytest -q",
+    )
+    makefile = (Path(__file__).parents[1] / "Makefile").read_text(encoding="utf-8")
+    for command in ("ruff check .", "ruff format --check .", "pyright", "pytest -q"):
+        assert f"uv run {command}" in makefile
+    assert repo.egress == ("pypi.org", "files.pythonhosted.org", "nodejs.org")
 
 
 def test_accepts_a_safe_multisegment_base_branch() -> None:

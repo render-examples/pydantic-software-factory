@@ -15,6 +15,12 @@ Each repository is an exact `OWNER/NAME` key in `repos`:
 | `install` | No | Dependency command, run while the snapshot is built |
 | `egress` | No | Extra hosts the repository's sandboxes may reach, or `"allow-all"` |
 
+The shipped entry is the factory's own repository, `render-examples/pydantic-software-factory`. Its `install` runs
+`uv sync --frozen` into `/opt/factory/scratch/home/project-venv`, and its `verify` runs the same ruff, pyright and
+pytest commands as `make check` from that venv (shellcheck is left out because the sandbox snapshot doesn't have it).
+Its egress is `pypi.org` and `files.pythonhosted.org` for uv, plus `nodejs.org`, where pyright's PyPI wrapper fetches
+Node.js.
+
 Sandboxes always reach `github.com`; list only the extra hosts `install` and `verify` need. To add a repository, see
 the [extension runbook](runbooks/extensions.md#add-a-repository).
 
