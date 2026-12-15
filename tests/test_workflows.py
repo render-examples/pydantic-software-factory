@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 
@@ -19,7 +23,6 @@ from factory.schemas import AutopilotInput, TriageInput
 from factory.schemas.tasks import TraceContext
 from factory.threads import GitHubThread, github_thread
 from factory.tracing import trace_link
-from factory.workflows.app import app
 from factory.workflows.autopilot import AutopilotDeps, ChildTask, autopilot_stage
 from factory.workflows.cancel import run_cancel
 from factory.workflows.refresh_snapshot import refresh_snapshot_run
@@ -262,18 +265,77 @@ async def test_an_unconfirmed_cancel_asks_to_retry_and_the_retry_finishes_the_cl
     assert second["outcome"] == "cleaned_up"
 
 
-def test_one_app_registers_exactly_six_tasks() -> None:
-    assert sorted(app._registry._tasks) == [
-        "autopilot",
-        "cancel",
-        "pr-review",
-        "refresh-snapshot",
-        "spec-to-pr",
-        "triage",
-    ]
-    assert all(
-        task.options.retry is not None and task.options.retry.max_retries == 0 for task in app._registry._tasks.values()
+ENTRY_TASKS = ["autopilot", "cancel", "pr-review", "refresh-snapshot", "spec-to-pr", "triage"]
+GENERATED_PER_AGENT = [
+    "capability__spend_limits.accrue",
+    "capability__spend_limits.now",
+    "capability__spend_limits.read",
+    "capability__workspace.call",
+    "function_toolset__<agent>.call_tool",
+    "function_toolset__<agent>.validate_args",
+    "function_toolset__files.call_tool",
+    "function_toolset__files.validate_args",
+    "function_toolset__shell.call_tool",
+    "function_toolset__shell.validate_args",
+    "model.cancel_suspended_response",
+    "model.compact_messages",
+    "model.count_tokens",
+    "model.request",
+    "model.request_stream",
+]
+_REGISTRY = """
+import json, sys
+import factory.workflows.app
+app = sys.modules["factory.workflows.app"].app
+print(json.dumps({
+    "tasks": {name: [t.options.retry.max_retries if t.options.retry else None, t.options.timeout_seconds]
+              for name, t in app._registry._tasks.items()},
+    "render": "pydantic_ai_harness.render" in sys.modules,
+}))
+"""
+
+
+def registered_tasks(execution: str | None) -> dict[str, Any]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("FACTORY_")}
+    env.pop("RENDER_API_KEY", None)
+    env.pop("ANTHROPIC_API_KEY", None)
+    if execution is not None:
+        env["FACTORY_EXECUTION"] = execution
+        env["FACTORY_SANDBOX_SIGNING_KEY"] = "s" * 64
+    result = subprocess.run([sys.executable, "-c", _REGISTRY], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+@pytest.mark.parametrize("execution", [None, "legacy", "harness-sandbox"])
+def test_inprocess_modes_register_exactly_the_six_entry_tasks(execution: str | None) -> None:
+    found = registered_tasks(execution)
+    assert sorted(found["tasks"]) == ENTRY_TASKS
+    assert all(retries == 0 for retries, _ in found["tasks"].values())
+    assert found["render"] is False
+
+
+def test_the_workflows_runtime_adds_the_generated_tasks_for_each_agent() -> None:
+    found = registered_tasks("harness-workflows")
+    agents = ["implementer", "pr-reviewer", "spec-writer", "triage"]
+    generated = sorted(f"{agent}__{suffix}" for agent in agents for suffix in GENERATED_PER_AGENT)
+    assert sorted(found["tasks"]) == sorted([*ENTRY_TASKS, *generated])
+    assert len(found["tasks"]) == 66
+    assert all(found["tasks"][name][0] == 0 for name in ENTRY_TASKS)
+    assert found["tasks"]["triage__model.request"] == [2, 600]
+    assert found["tasks"]["implementer__function_toolset__shell.call_tool"] == [0, 30 * 60 + 60]
+    assert found["tasks"]["implementer__function_toolset__files.call_tool"][0] == 0
+    assert found["tasks"]["triage__capability__spend_limits.read"] == [1, 120]
+
+
+def test_the_workflows_runtime_refuses_to_start_without_a_signing_key() -> None:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("FACTORY_")}
+    env["FACTORY_EXECUTION"] = "harness-workflows"
+    result = subprocess.run(
+        [sys.executable, "-c", "import factory.workflows.app"], env=env, capture_output=True, text=True, check=False
     )
+    assert result.returncode != 0
+    assert "FACTORY_SANDBOX_SIGNING_KEY must be set" in result.stderr
 
 
 async def test_autopilot_children_and_the_review_continue_its_trace() -> None:

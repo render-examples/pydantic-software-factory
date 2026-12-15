@@ -84,7 +84,8 @@ The [setup runbook](docs/runbooks/setup.md) walks through each step. Every comma
 4. **Fill in Render.** `uv run setup-render --apply-group` creates the sandbox group. You add secrets to the two
    environment groups in the Dashboard.
 5. **Configure each repository.** `uv run setup-github OWNER/REPOSITORY --check`, then `--apply-labels`.
-6. **Verify.** Run `uv run doctor --remote`, confirm all six Workflows tasks registered, and label a disposable issue
+6. **Verify.** Run `uv run doctor --remote`, confirm all six Workflows tasks registered (66 with
+   `FACTORY_EXECUTION=harness-workflows`), and label a disposable issue
    with `factory:triage`. A deployment is proven by the GitHub result, not a 202 or a queued task.
 
 Sandbox and model usage are billed separately from the services.
@@ -106,8 +107,9 @@ and PR Reviewer, Claude Opus for Spec Writer and Implementer. See [Configuration
 setting and environment variable.
 
 Agents reach the sandbox through the factory's own client by default. `FACTORY_EXECUTION=harness-sandbox` on the
-Workflows service switches to an attach-only Pydantic AI Harness `RenderSandbox`; see
-[Execution modes](docs/execution-modes.md).
+Workflows service switches to an attach-only Pydantic AI Harness `RenderSandbox`, and `harness-workflows` also runs
+each model request, shell command and file write as a chained Render Workflows task, with signed sandbox grants,
+30-day task-state retention and separate traces; see [Execution modes](docs/execution-modes.md).
 
 ## Resources
 

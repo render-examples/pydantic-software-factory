@@ -52,10 +52,14 @@ GROUP_KEYS: Mapping[str, tuple[str, ...]] = {
         "LOGFIRE_ENVIRONMENT",
         "LOGFIRE_PROJECT_URL",
         "FACTORY_EXECUTION",
+        "FACTORY_SANDBOX_SIGNING_KEY",
     ),
 }
-# Read only by the workflow service; never copied to the gateway's group.
-WORKFLOWS_ONLY_KEYS = ("FACTORY_EXECUTION",)
+# A least-privilege key for the gateway, copied into its group as RENDER_API_KEY; never into the workflows group.
+GATEWAY_KEY_SOURCE = "RENDER_GATEWAY_API_KEY"
+# Read only by the workflow service; never copied to the gateway's group. The signing key must stay out of the
+# gateway: whoever holds it can mint sandbox grants for chained tasks.
+WORKFLOWS_ONLY_KEYS = ("FACTORY_EXECUTION", "FACTORY_SANDBOX_SIGNING_KEY")
 
 
 def render_handoff(group_id: str | None = None) -> list[str]:
@@ -264,10 +268,19 @@ def read_env_files(paths: Sequence[Path]) -> dict[str, str]:
     return values
 
 
+def group_values(group: str, values: Mapping[str, str]) -> dict[str, str]:
+    """The values to copy into `group`. The gateway gets RENDER_GATEWAY_API_KEY as its RENDER_API_KEY when set."""
+    source = dict(values)
+    gateway_key = values.get(GATEWAY_KEY_SOURCE, "").strip()
+    if group == GATEWAY_GROUP and gateway_key:
+        source["RENDER_API_KEY"] = gateway_key
+    return {key: source[key].strip() for key in GROUP_KEYS[group] if source.get(key, "").strip()}
+
+
 def sync_env_groups(values: Mapping[str, str], *, apply: bool, api: RenderEnvApi) -> list[str]:
     lines: list[str] = []
     for group, keys in GROUP_KEYS.items():
-        present = {key: values[key].strip() for key in keys if values.get(key, "").strip()}
+        present = group_values(group, values)
         names = ", ".join(present) or "no keys"
         group_id = api.env_group_id(group)
         if group_id is None:
@@ -287,6 +300,11 @@ def sync_env_groups(values: Mapping[str, str], *, apply: bool, api: RenderEnvApi
         missing = [key for key in keys if key not in present]
         if missing:
             lines.append(f"  Not in the env files: {', '.join(missing)}.")
+    if not values.get(GATEWAY_KEY_SOURCE, "").strip() and values.get("RENDER_API_KEY", "").strip():
+        lines.append(
+            f"{GATEWAY_GROUP} gets the same RENDER_API_KEY as Workflows. Set {GATEWAY_KEY_SOURCE} to a scoped key "
+            "with only the 'Run workflow tasks' permission (see docs/configuration.md#render-api-keys)."
+        )
     lines.append("LOGFIRE_TOKEN is never copied: add a separate write token to each group in the Dashboard.")
     if not apply:
         lines.append("Rerun with --apply to write these; values are never printed.")

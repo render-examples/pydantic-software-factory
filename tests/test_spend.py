@@ -91,3 +91,24 @@ async def test_runs_share_a_daily_budget_counted_in_factory_db(db: Db, tmp_path:
     await triage("acme/other")
     counters = await db.query("select count(*) as rows from spend_test_counters")
     assert counters[0]["rows"] == 2
+
+
+@pytest.mark.postgres
+async def test_the_lazy_store_connects_on_first_use_and_shares_counters(db: Db) -> None:
+    from pydantic_ai_harness.spend_limits import SpendEntry
+
+    from factory.workflows.spend_store import LazyPostgresSpendStore
+
+    opened: list[int] = []
+
+    async def pool() -> Any:
+        opened.append(1)
+        return await db.pool()
+
+    first = LazyPostgresSpendStore(pool, table="spend_lazy")
+    second = LazyPostgresSpendStore(pool, table="spend_lazy")
+    assert opened == []
+    await first.add_many([SpendEntry(key="deployment|day|*|x", usd=Decimal(2), tokens=5)])
+    totals = await second.get_many(["deployment|day|*|x"])
+    assert (totals["deployment|day|*|x"].usd, totals["deployment|day|*|x"].tokens) == (Decimal(2), 5)
+    assert len(opened) == 2

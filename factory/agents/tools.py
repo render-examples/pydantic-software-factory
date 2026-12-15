@@ -9,6 +9,7 @@ from pydantic_ai_harness import ClearToolResults, DetectLoops, Shell
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 
 from factory.agents.files import FileOpRefused, SandboxFiles
+from factory.agents.grants import SandboxGrant
 from factory.sandbox import REPO_DIR
 
 READ_ONLY_COMMANDS = (
@@ -41,6 +42,8 @@ class AgentDeps:
     """JSON-serializable run dependencies: tools reach the sandbox through `ctx.workspace`, never through deps."""
 
     repo: str
+    grant: SandboxGrant | None = None
+    """Set only under the workflows runtime, where chained tasks must prove which sandbox they may use."""
 
 
 def _files(ctx: RunContext[AgentDeps]) -> SandboxFiles:
@@ -125,9 +128,20 @@ def _listing(lines: list[str], truncated: bool, empty: str) -> str:
     return f"{text}\n[results truncated; narrow the path or pattern]" if truncated else text
 
 
+READ_ONLY_FILE_TOOLS = ("read_file", "list_files", "grep")
+
+
 def file_tools(*, writes: bool) -> FunctionToolset[AgentDeps]:
-    tools = [read_file, list_files, grep, *([edit_file, write_file] if writes else [])]
-    return FunctionToolset(tools, max_retries=TOOL_RETRIES, id="files")
+    """The fileops tools. Read-only ones are `durable=False`: under the workflows runtime they run in the agent's
+    own task instead of each starting a chained task (elsewhere the flag has no effect)."""
+    toolset = FunctionToolset[AgentDeps](max_retries=TOOL_RETRIES, id="files")
+    toolset.add_function(read_file, durable=False)
+    toolset.add_function(list_files, durable=False)
+    toolset.add_function(grep, durable=False)
+    if writes:
+        toolset.add_function(edit_file)
+        toolset.add_function(write_file)
+    return toolset
 
 
 def capabilities(*, writes: bool) -> list[AbstractCapability[AgentDeps]]:

@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+from collections.abc import Callable
+from http import HTTPStatus
 from pathlib import Path
+from typing import cast
 
 import httpx
 from render import Render
@@ -16,6 +19,7 @@ from scripts.preflight import local_checks
 from scripts.setup_github import validate_or_apply
 from scripts.setup_render import (
     GATEWAY_GROUP,
+    GATEWAY_KEY_SOURCE,
     WORKFLOWS_GROUP,
     WORKFLOWS_ONLY_KEYS,
     GeneratedRenderApi,
@@ -99,6 +103,40 @@ def _workflows_only_keys_check(environment: dict[str, str], api: RenderEnvApi | 
     return Check(name, True, f"none in env group {GATEWAY_GROUP}")
 
 
+def _gateway_key_scope_check(environment: dict[str, str], probe: Callable[[str, str], int] | None = None) -> Check:
+    """Whether the gateway's key can read task-run inputs, where a live sandbox grant could be found."""
+    name = "gateway key scope"
+    key = environment.get(GATEWAY_KEY_SOURCE, "").strip()
+    if not key:
+        return Check(
+            name,
+            False,
+            f"{GATEWAY_KEY_SOURCE} not set: the gateway shares the Workflows key, which can read task state; "
+            "see docs/configuration.md#render-api-keys",
+            required=False,
+        )
+    try:
+        status = (probe or _task_run_listing_status)(key, environment.get("RENDER_WORKSPACE_ID", ""))
+    except Exception as error:
+        return Check(name, False, f"could not probe the key: {type(error).__name__}", required=False)
+    if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+        return Check(name, True, f"cannot list task runs (HTTP {status}), so it can't read task inputs")
+    return Check(
+        name,
+        False,
+        f"listing task runs returned HTTP {status}: remove Workflows Read from the gateway's key",
+        required=False,
+    )
+
+
+def _task_run_listing_status(key: str, workspace: str) -> int:
+    from render.public_api.api.workflow_tasks import list_task_runs
+    from render.public_api.client import AuthenticatedClient
+
+    client = cast(AuthenticatedClient, Render(token=key, owner_id=workspace).client.internal)
+    return int(list_task_runs.sync_detailed(client=client, limit=1).status_code)
+
+
 def _logfire_checks(environment: dict[str, str], api: RenderEnvApi | None = None) -> list[Check]:
     try:
         if api is None:
@@ -120,6 +158,7 @@ async def _remote_checks(args: argparse.Namespace, environment: dict[str, str]) 
         _workflows_database_check(environment),
         *_logfire_checks(environment),
         _workflows_only_keys_check(environment),
+        _gateway_key_scope_check(environment),
     ]
     if args.gateway_url:
         try:

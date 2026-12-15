@@ -54,6 +54,17 @@ def _production_services() -> WorkflowServices:
     async def agent(
         definition: AgentDefinition, run: Run, message: str, sandbox: Sandbox, timeout_seconds: float = 30 * 60
     ) -> BaseModel:
+        from factory.workflows.app import durable_agents
+
+        if durable_agents is not None:
+            return await run_agent(
+                definition,
+                message,
+                event_ids=run.event_ids,
+                sandbox=sandbox,
+                timeout_seconds=timeout_seconds,
+                durable=durable_agents,
+            )
         pool = await workflows_db().pool()
         store = stores.setdefault(id(pool), PostgresSpendStore(cast(Any, pool)))
         return await run_agent(

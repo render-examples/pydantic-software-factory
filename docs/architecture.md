@@ -56,6 +56,10 @@ fixes malformed tool-call JSON, and `SpendLimits` stops an agent once a run, rep
 spent. Spend is counted in `py-factory-db`, so every Workflow instance enforces the same budgets (see
 [Spend budgets](configuration.md#spend-budgets)).
 
+With `FACTORY_EXECUTION=harness-workflows`, model requests, shell commands and file writes run as chained Render
+Workflows tasks under the entry task, each checking the run's signed sandbox grant (see
+[Execution modes](execution-modes.md#harness-workflows)).
+
 The agent loop runs in the Workflow task, so the model key never leaves Workflow compute and the sandbox has no route
 to the model provider. Everything the agent does runs in the sandbox as the unprivileged `factory` user:
 
@@ -83,7 +87,8 @@ Pydantic AI and HTTP span under a run can be found from the Render Dashboard.
 
 The trace shows the gateway's decision; each run's progress and outcome; sandbox restores; every agent run, model
 request (with tokens and cost), and tool call; the Sandbox API, GitHub, and Anthropic requests underneath them; each
-verify command; and publishing. Traces are a view like the status comment: nothing reads them back to decide anything.
+verify command; and publishing. Traces are a view like the status comment: nothing reads them back to decide anything. With
+`FACTORY_EXECUTION=harness-workflows`, spans from chained tasks land in separate traces, joined on `factory.run_id`.
 
 ## Security boundaries
 

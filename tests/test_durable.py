@@ -1,0 +1,284 @@
+"""The workflows runtime in-process: a fake Render TaskContext runs each chained task's registered function locally,
+with its arguments and result round-tripped through JSON as Render would."""
+
+from __future__ import annotations
+
+import copy
+import json
+from collections.abc import Callable
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai_harness.spend_limits import InMemorySpendStore
+from render import Workflows
+from render.workflows.context import TaskRunMetadata
+
+from factory.agents.errors import AgentError
+from factory.agents.grants import GrantSigner, SandboxGrant, SandboxGrantError
+from factory.agents.registry import IMPLEMENTER, TRIAGE
+from factory.agents.run import run_agent
+from factory.agents.tools import AgentDeps
+from factory.config_model import SpendSettings
+from factory.events import EventIds
+from factory.workflows.durable_agents import DurableAgents
+from tests.test_agents import IMPLEMENTATION, OUTPUTS, TRIAGE_OUTPUT, LocalFactorySandbox, LocalSandbox
+
+KEY = b"k" * 32
+pytestmark = pytest.mark.filterwarnings("ignore:No price for model")
+EVENT_IDS = EventIds("trace-1", "trn-root", "acme/repo", "issue#1")
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FakeTaskContext:
+    """Runs a chained task's registered function in-process, JSON round-tripping its input and result."""
+
+    def __init__(self, app: Workflows, log: list[tuple[str, list[Any]]], run_id: str = "trn-root") -> None:
+        self._app = app
+        self._log = log
+        self._metadata = TaskRunMetadata(task_run_id=run_id, root_task_run_id="trn-root")
+
+    @property
+    def metadata(self) -> TaskRunMetadata:
+        return self._metadata
+
+    async def run(self, task: Any, *args: Any, **kwargs: Any) -> Any:
+        assert not kwargs
+        wire = json.loads(json.dumps(list(args)))
+        self._log.append((task.name, copy.deepcopy(wire)))
+        child = FakeTaskContext(self._app, self._log, run_id=f"trn-{len(self._log)}")
+        return json.loads(json.dumps(await registered(self._app, task.name)(child, *wire)))
+
+
+def registered(app: Workflows, name: str) -> Callable[..., Any]:
+    task: Any = app._registry._tasks[name]
+    return cast(Callable[..., Any], task.func)
+
+
+class Harness:
+    def __init__(self, tmp_path: Path, script: dict[str, Callable[[list[ModelMessage], AgentInfo], ModelResponse]]):
+        (tmp_path / "repo" / "src").mkdir(parents=True)
+        (tmp_path / "repo" / "src" / "app.py").write_text("def greet():\n    return 'hello'\n")
+        self.local = LocalSandbox(tmp_path / "repo")
+        self.app = Workflows()
+        self.clock = Clock()
+        self.signer = GrantSigner(KEY, clock=self.clock)
+        self.store = InMemorySpendStore()
+        self.model_calls: list[str] = []
+        self.sandboxes: list[LocalFactorySandbox] = []
+
+        def counted(agent_id: str) -> FunctionModel:
+            def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+                self.model_calls.append(agent_id)
+                return script[agent_id](messages, info)
+
+            return FunctionModel(respond)
+
+        def sandbox(signer: GrantSigner) -> LocalFactorySandbox:
+            made = LocalFactorySandbox(self.local, signer)
+            self.sandboxes.append(made)
+            return made
+
+        self.durable = DurableAgents(
+            self.app,
+            signer=self.signer,
+            spend=SpendSettings(agent_run_usd=None, repo_day_usd=None, day_usd=Decimal(1000)),
+            store=self.store,
+            grant_ttl_seconds=3600,
+            models={agent_id: counted(agent_id) for agent_id in script},
+            definitions=(TRIAGE, IMPLEMENTER),
+            sandbox=sandbox,
+        )
+        self.log: list[tuple[str, list[Any]]] = []
+        self.root = FakeTaskContext(self.app, self.log)
+
+    async def run(self, agent: Any, message: str) -> Any:
+        with self.durable.activate(self.root):  # type: ignore[arg-type]
+            return await run_agent(agent, message, event_ids=EVENT_IDS, sandbox=self.local, durable=self.durable)
+
+    def chained(self, suffix: str) -> list[list[Any]]:
+        return [args for name, args in self.log if name.endswith(suffix)]
+
+
+def scripted(calls: list[tuple[str, dict[str, Any]]], output: dict[str, Any]) -> Any:
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        step = sum(isinstance(message, ModelResponse) for message in messages)
+        if step < len(calls):
+            name, args = calls[step]
+            return ModelResponse(parts=[ToolCallPart(name, args)])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, output)])
+
+    return respond
+
+
+IMPLEMENT = [
+    ("read_file", {"path": "src/app.py"}),
+    ("edit_file", {"path": "src/app.py", "edits": [{"old_text": "'hello'", "new_text": "'hi'"}]}),
+    ("run_command", {"command": "cat src/app.py"}),
+]
+
+
+@pytest.fixture
+def harness(tmp_path: Path) -> Harness:
+    OUTPUTS["submit"] = IMPLEMENTATION
+    return Harness(
+        tmp_path, {"implementer": scripted(IMPLEMENT, IMPLEMENTATION), "triage": scripted([], TRIAGE_OUTPUT)}
+    )
+
+
+async def test_model_requests_shell_and_file_writes_chain_while_reads_stay_in_the_parent(harness: Harness) -> None:
+    result = await harness.run(IMPLEMENTER, "implement")
+    assert result.model_dump(by_alias=True)["summary"] == IMPLEMENTATION["summary"]
+    assert (harness.local.repo / "src" / "app.py").read_text() == "def greet():\n    return 'hi'\n"
+    names = {name for name, _ in harness.log}
+    assert "implementer__model.request" in names
+    assert "implementer__function_toolset__shell.call_tool" in names
+    assert "implementer__capability__spend_limits.accrue" in names
+    file_calls = harness.chained("__function_toolset__files.call_tool")
+    assert [call[0]["payload"]["name"] for call in file_calls] == ["edit_file"]
+    assert len(harness.chained("__model.request")) == 4
+    deps = harness.chained("__model.request")[0][0]["payload"]["run_context"]["deps"]
+    assert deps["repo"] == "acme/repo"
+    assert deps["grant"]["sandbox_id"] == harness.local.id
+    assert deps["grant"]["run_id"] == "trn-root"
+    metadata = harness.chained("__model.request")[0][0]["payload"]["run_context"]["context"]["metadata"]
+    assert metadata["factory.run_id"] == "trn-root"
+
+
+def _tampered(harness: Harness, suffix: str, change: Callable[[dict[str, Any]], None]) -> list[Any]:
+    [args, *_] = harness.chained(suffix)
+    forged = copy.deepcopy(args)
+    change(forged[0]["payload"]["run_context"]["deps"])
+    return forged
+
+
+def _sign_other_sandbox(deps: dict[str, Any]) -> None:
+    deps["grant"]["sandbox_id"] = "sbx-someone-else"
+
+
+def _drop(deps: dict[str, Any]) -> None:
+    deps["grant"] = None
+
+
+def _bad_signature(deps: dict[str, Any]) -> None:
+    deps["grant"]["signature"] = "0" * 64
+
+
+def _other_repo(deps: dict[str, Any]) -> None:
+    deps["repo"] = "acme/other"
+
+
+@pytest.mark.parametrize("change", [_drop, _bad_signature, _sign_other_sandbox, _other_repo])
+@pytest.mark.parametrize("suffix", ["__model.request", "__function_toolset__shell.call_tool"])
+async def test_a_directly_started_task_with_a_forged_grant_is_refused(
+    harness: Harness, suffix: str, change: Callable[[dict[str, Any]], None]
+) -> None:
+    await harness.run(IMPLEMENTER, "implement")
+    forged = _tampered(harness, suffix, change)
+    models, commands = len(harness.model_calls), len(harness.local.calls)
+    outcome = await registered(harness.app, f"implementer{suffix}")(harness.root, *forged)
+    assert outcome["status"] == "error"
+    assert outcome["error"]["kind"] in {"invalid-request", "non-retryable"}
+    assert len(harness.model_calls) == models
+    assert len(harness.local.calls) == commands
+
+
+@pytest.mark.parametrize("suffix", ["__model.request", "__function_toolset__shell.call_tool"])
+async def test_a_replayed_task_is_refused_once_its_grant_expires(harness: Harness, suffix: str) -> None:
+    await harness.run(IMPLEMENTER, "implement")
+    [args, *_] = harness.chained(suffix)
+    harness.clock.now += 3601
+    models, commands = len(harness.model_calls), len(harness.local.calls)
+    outcome = await registered(harness.app, f"implementer{suffix}")(harness.root, *copy.deepcopy(args))
+    assert outcome["status"] == "error"
+    assert "expired" in json.dumps(outcome)
+    assert (len(harness.model_calls), len(harness.local.calls)) == (models, commands)
+
+
+async def test_a_replayed_model_request_is_refused_once_a_budget_is_spent(harness: Harness) -> None:
+    await harness.run(IMPLEMENTER, "implement")
+    [args, *_] = harness.chained("__model.request")
+    from pydantic_ai_harness.spend_limits import SpendEntry
+
+    # Exhaust the deployment's day budget directly in the store, then replay a valid request.
+    [accrued, *_] = harness.chained("__capability__spend_limits.accrue")
+    entry = accrued[0]["payload"]["arguments"]["entries"][0]
+    await harness.store.add_many([SpendEntry(key=entry["key"], usd=Decimal(10_000), tokens=0)])
+    models = len(harness.model_calls)
+    outcome = await registered(harness.app, "implementer__model.request")(harness.root, *copy.deepcopy(args))
+    assert outcome["status"] == "error"
+    assert "exhausted" in json.dumps(outcome)
+    assert len(harness.model_calls) == models
+
+
+async def test_the_sandbox_backend_rechecks_the_grant_before_every_operation(harness: Harness) -> None:
+    await harness.run(IMPLEMENTER, "implement")
+    [backend, *_] = harness.sandboxes[-1].attached
+    assert backend.guard is not None
+    backend.guard()
+    harness.clock.now += 3601
+    with pytest.raises(SandboxGrantError, match="expired"):
+        await backend.run(["true"])
+    with pytest.raises(SandboxGrantError, match="expired"):
+        await backend.working_dir()
+
+
+async def test_a_spend_limit_in_the_parent_still_maps_to_the_agent_error(tmp_path: Path) -> None:
+    OUTPUTS["submit"] = TRIAGE_OUTPUT
+    harness = Harness(tmp_path, {"triage": scripted([("list_files", {"path": "src"})], TRIAGE_OUTPUT)})
+    from pydantic_ai_harness.spend_limits import SpendEntry
+
+    await harness.run(TRIAGE, "triage")
+    [accrued, *_] = harness.chained("__capability__spend_limits.accrue")
+    entry = accrued[0]["payload"]["arguments"]["entries"][0]
+    await harness.store.add_many([SpendEntry(key=entry["key"], usd=Decimal(10_000), tokens=0)])
+    with pytest.raises(AgentError) as raised:
+        await harness.run(TRIAGE, "triage")
+    assert raised.value.code == "spend_limit"
+
+
+def test_grants_bind_repository_sandbox_run_and_expiry() -> None:
+    clock = Clock()
+    signer = GrantSigner(KEY, clock=clock)
+    grant = signer.sign(repo="acme/repo", sandbox_id="sbx-1", run_id="trn-1", ttl_seconds=60)
+    assert signer.verify(grant, repo="acme/repo", sandbox_id="sbx-1") == grant
+    for forged in (
+        SandboxGrant("sbx-2", grant.run_id, grant.expires_at, grant.signature),
+        SandboxGrant(grant.sandbox_id, "trn-2", grant.expires_at, grant.signature),
+        SandboxGrant(grant.sandbox_id, grant.run_id, grant.expires_at + 3600, grant.signature),
+        SandboxGrant(grant.sandbox_id, grant.run_id, grant.expires_at, grant.signature.upper()),
+    ):
+        with pytest.raises(SandboxGrantError, match="signature"):
+            signer.verify(forged, repo="acme/repo")
+    with pytest.raises(SandboxGrantError, match="signature"):
+        signer.verify(grant, repo="acme/other")
+    with pytest.raises(SandboxGrantError, match="another sandbox"):
+        signer.verify(grant, repo="acme/repo", sandbox_id="sbx-2")
+    with pytest.raises(SandboxGrantError, match="no sandbox grant"):
+        signer.verify(None, repo="acme/repo")
+    with pytest.raises(SandboxGrantError, match="signature"):
+        GrantSigner(b"x" * 32, clock=clock).verify(grant, repo="acme/repo")
+    clock.now += 60
+    with pytest.raises(SandboxGrantError, match="expired"):
+        signer.verify(grant, repo="acme/repo")
+    with pytest.raises(ValueError, match="32 bytes"):
+        GrantSigner(b"short")
+
+
+def test_the_signing_key_comes_from_the_workflow_environment_only() -> None:
+    with pytest.raises(SandboxGrantError, match="FACTORY_SANDBOX_SIGNING_KEY"):
+        GrantSigner.from_environment({})
+    with pytest.raises(SandboxGrantError, match="at least 32"):
+        GrantSigner.from_environment({"FACTORY_SANDBOX_SIGNING_KEY": "short"})
+    assert isinstance(GrantSigner.from_environment({"FACTORY_SANDBOX_SIGNING_KEY": "z" * 64}), GrantSigner)
+    assert AgentDeps(repo="acme/repo").grant is None

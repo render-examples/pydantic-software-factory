@@ -20,7 +20,10 @@ RENDER_API_KEY=... RENDER_WORKSPACE_ID=... uv run setup-render --apply-group
 ```
 
 Put the resulting `sbg-...` ID in `.env` as `FACTORY_SANDBOX_GROUP_ID`, along with `RENDER_API_KEY`,
-`RENDER_WORKSPACE_ID`, and `ANTHROPIC_API_KEY` (see [configuration.md](../configuration.md)). Then create both groups
+`RENDER_WORKSPACE_ID`, and `ANTHROPIC_API_KEY` (see [configuration.md](../configuration.md)). Add
+`RENDER_GATEWAY_API_KEY`, a second key with only "Run workflow tasks", for the gateway (see
+[Render API keys](../configuration.md#render-api-keys)). For `FACTORY_EXECUTION=harness-workflows`, also add
+`FACTORY_SANDBOX_SIGNING_KEY` (`openssl rand -hex 32`). Then create both groups
 from `.env`, dry run first, then **mutating**:
 
 ```bash
@@ -127,7 +130,12 @@ uv run doctor --remote \
 ```
 
 Also verify in Render that `py-factory-workflows` registered all six tasks: `triage`, `spec-to-pr`, `pr-review`,
-`autopilot`, `cancel`, and `refresh-snapshot`.
+`autopilot`, `cancel`, and `refresh-snapshot`. With `FACTORY_EXECUTION=harness-workflows` it registers 66: those six
+plus 15 `<agent>__*` tasks for each of `triage`, `spec-writer`, `implementer` and `pr-reviewer`.
+
+Before changing `FACTORY_EXECUTION` to or from `harness-workflows`, and before any deploy while it is on, make sure
+no runs are in flight: `doctor` reports "runs in flight" when it can reach the database (see
+[Execution modes](../execution-modes.md)).
 
 `doctor --remote` checks that `py-factory-workflows` holds `DATABASE_URL` and reports which groups hold `LOGFIRE_TOKEN`
 (by name only), and that the database connects and is migrated. For the connection, put `py-factory-db`'s external URL in `.env` as `DATABASE_URL` and allow your IP on

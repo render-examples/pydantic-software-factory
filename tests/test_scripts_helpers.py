@@ -239,12 +239,29 @@ def test_doctor_flags_workflow_only_settings_in_the_gateway_group() -> None:
         (None, True, "legacy: "),
         ("harness-sandbox", True, "harness-sandbox: "),
         ("harness", False, "FACTORY_EXECUTION='harness' is not one of"),
+        ("harness-workflows", False, "FACTORY_SANDBOX_SIGNING_KEY must be set"),
+        ("harness-workflows+key", True, "harness-workflows: "),
     ],
 )
 def test_preflight_validates_the_execution_mode(value: str | None, ok: bool, detail: str) -> None:
     from scripts.preflight import local_checks
 
-    environment = {} if value is None else {"FACTORY_EXECUTION": value}
+    environment = {} if value is None else {"FACTORY_EXECUTION": value.removesuffix("+key")}
+    if value and value.endswith("+key"):
+        environment["FACTORY_SANDBOX_SIGNING_KEY"] = "k" * 64
     [check] = [check for check in local_checks(environment, database=False) if check.name == "execution mode"]
     assert check.ok is ok
     assert check.detail.startswith(detail)
+
+
+def test_doctor_checks_that_the_gateway_key_cannot_read_task_state() -> None:
+    from scripts.doctor import _gateway_key_scope_check
+
+    shared = _gateway_key_scope_check({})
+    assert (shared.ok, shared.required) == (False, False)
+    assert "shares the Workflows key" in shared.detail
+    env = {"RENDER_GATEWAY_API_KEY": "rnd_gateway", "RENDER_WORKSPACE_ID": "tea-1"}
+    assert _gateway_key_scope_check(env, lambda key, workspace: 403).ok
+    broad = _gateway_key_scope_check(env, lambda key, workspace: 200)
+    assert not broad.ok
+    assert "remove Workflows Read" in broad.detail

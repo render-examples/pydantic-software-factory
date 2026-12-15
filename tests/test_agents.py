@@ -22,6 +22,7 @@ from pydantic_ai.workspaces import CommandResult, Workspace, WorkspaceRef
 from factory.agents.backends import HarnessBackend, LegacyBackend, SandboxBackend
 from factory.agents.errors import AgentError
 from factory.agents.files import FILEOPS, INLINE_ARGV_BYTES, FileOpRefused, SandboxFiles
+from factory.agents.grants import GrantSigner
 from factory.agents.harness_sandbox import AS_RUNNER as HARNESS_AS_RUNNER
 from factory.agents.harness_sandbox import FactorySandbox, RunnerSandboxBackend
 from factory.agents.registry import AGENTS, IMPLEMENTER, PR_REVIEWER, SPEC_WRITER, TRIAGE
@@ -109,6 +110,7 @@ class LocalHarnessBackend(RunnerSandboxBackend):
         self.launches: list[tuple[list[str], float]] = []
 
     async def working_dir(self) -> str:
+        self._check()
         return REPO_DIR
 
     async def launch(self, argv: list[str], *, timeout: float) -> CommandResult:  # noqa: ASYNC109
@@ -119,8 +121,8 @@ class LocalHarnessBackend(RunnerSandboxBackend):
 
 
 class LocalFactorySandbox(FactorySandbox):
-    def __init__(self, local: LocalSandbox) -> None:
-        super().__init__()
+    def __init__(self, local: LocalSandbox, signer: GrantSigner | None = None) -> None:
+        super().__init__(signer=signer)
         self.local = local
         self.attached: list[LocalHarnessBackend] = []
 
