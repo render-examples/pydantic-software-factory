@@ -13,15 +13,15 @@ from pathlib import Path
 from typing import Protocol, TypeVar, cast
 
 from render.client.errors import ClientError, RateLimitError, ServerError
-from render.experimental.sandbox.errors import SandboxNotFoundError
-from render.experimental.sandbox.types import (
+from render.sandbox.errors import SandboxNotFoundError
+from render.sandbox.types import (
     NetworkPolicy,
     SandboxExecEvent,
     SandboxExecOutput,
     Snapshot,
     SnapshotList,
 )
-from render.experimental.sandbox.types import (
+from render.sandbox.types import (
     Sandbox as SdkSandbox,
 )
 

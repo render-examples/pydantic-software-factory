@@ -149,6 +149,21 @@ def test_registry_uses_explicit_supported_anthropic_models() -> None:
     assert configured <= set(get_args(literal))
 
 
+@pytest.mark.parametrize("writes", [False, True])
+def test_old_tool_results_are_cleared_past_the_compaction_threshold(writes: bool) -> None:
+    from pydantic_ai.capabilities import CompactionThreshold
+    from pydantic_ai_harness import ClearToolResults
+
+    from factory.agents.tools import COMPACT_AFTER_TOKENS, capabilities
+
+    found = capabilities(writes=writes)
+    threshold = next(item for item in found if isinstance(item, CompactionThreshold))
+    clear = next(item for item in found if isinstance(item, ClearToolResults))
+    assert (threshold.tokens, threshold.fraction) == (COMPACT_AFTER_TOKENS, None)
+    assert COMPACT_AFTER_TOKENS == 120_000
+    assert (clear.keep_pairs, clear.min_clear_tokens) == (6, 20_000)
+
+
 def test_only_the_implementer_writes() -> None:
     assert [agent.id for agent in AGENTS if agent.writes] == [IMPLEMENTER.id]
 

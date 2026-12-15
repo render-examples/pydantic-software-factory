@@ -11,8 +11,8 @@ from typing import Any, cast
 
 import pytest
 from render.client.errors import RateLimitError, ServerError
-from render.experimental.sandbox.errors import SandboxNotFoundError
-from render.experimental.sandbox.types import (
+from render.sandbox.errors import SandboxNotFoundError
+from render.sandbox.types import (
     NetworkPolicy,
     SandboxExecEvent,
     SandboxExecExit,
@@ -20,7 +20,7 @@ from render.experimental.sandbox.types import (
     Snapshot,
     SnapshotList,
 )
-from render.experimental.sandbox.types import (
+from render.sandbox.types import (
     Sandbox as SdkSandbox,
 )
 
