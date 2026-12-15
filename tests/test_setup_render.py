@@ -194,3 +194,13 @@ def test_env_groups_reads_wrapped_and_flat_list_items() -> None:
     flat = [{"id": "evg-2", "name": "py-factory-workflows"}, "noise", {"cursor": "c3"}]
     assert env_groups(wrapped) == [{"id": "evg-1", "name": "py-factory-gateway"}]
     assert env_groups(flat) == [{"id": "evg-2", "name": "py-factory-workflows"}]
+
+
+def test_env_groups_copy_workflow_only_settings_to_the_workflows_group_only(tmp_path: Path) -> None:
+    from scripts.setup_render import GROUP_KEYS, WORKFLOWS_ONLY_KEYS
+
+    env = _env_file(tmp_path, ".env", "FACTORY_EXECUTION=harness-sandbox\n")
+    api = FakeRenderApi(groups={"py-factory-gateway": "evg-gateway", "py-factory-workflows": "evg-workflows"})
+    assert main(["--env-groups", "--env-file", env, "--apply"], api=api) == 0
+    assert api.writes == [("evg-workflows", "FACTORY_EXECUTION", "harness-sandbox")]
+    assert not set(WORKFLOWS_ONLY_KEYS) & set(GROUP_KEYS["py-factory-gateway"])

@@ -1,38 +1,49 @@
 from __future__ import annotations
 
+import base64
+import contextlib
 import json
 from typing import Any, cast
 from uuid import uuid4
 
-from factory.sandbox import APP_DIR, RUN_AS, RUNNER_TMP, SANDBOX_PYTHON, Sandbox, shq
+from pydantic_ai.workspaces import CommandResult, Workspace
+
+from factory.sandbox import APP_DIR, RUNNER_TMP, SANDBOX_PYTHON
 
 FILEOPS = f"{APP_DIR}/fileops.py"
-INLINE_COMMAND_BYTES = 96 * 1024
+# One threshold for both backends: under the legacy shell quoting limit and well under the harness's
+# ~126 KB launch limit, which also carries ~12 KB of supervisor source.
+INLINE_ARGV_BYTES = 64 * 1024
+STAGE_CHUNK_BYTES = 48 * 1024
 TIMEOUT_SECONDS = 30
+_APPEND = 'umask 077 && mkdir -p -- "${2%/*}" && printf %s "$1" | base64 -d >> "$2"'
 
 
 class FileOpRefused(Exception): ...
 
 
 class SandboxFiles:
-    def __init__(self, sandbox: Sandbox, root: str) -> None:
-        self._sandbox = sandbox
+    """Sends requests to `sandbox/fileops.py` through the run's workspace, so every backend runs it as the runner.
+
+    Small requests travel as one argument. Larger ones (or ones a backend refuses to send with `ValueError`) are
+    staged into the runner's tmp directory with chunked base64 appends and passed with `--request-file`.
+    """
+
+    def __init__(self, workspace: Workspace, root: str) -> None:
+        self._workspace = workspace
         self._root = root
 
     async def request(self, op: str, **fields: object) -> dict[str, Any]:
         payload = json.dumps({"op": op, "root": self._root, **fields}, separators=(",", ":"))
-        inline = f"{SANDBOX_PYTHON} -I {shq(FILEOPS)} {shq(payload)}"
-        if len(shq(inline).encode()) <= INLINE_COMMAND_BYTES:
-            result = await self._sandbox.exec(inline, timeout_seconds=TIMEOUT_SECONDS, as_runner=True)
-        else:
-            staged = f"{RUNNER_TMP}/fileops-{uuid4().hex}.json"
-            await self._sandbox.upload(staged, payload.encode())
-            result = await self._sandbox.exec(
-                f"chown {shq(RUN_AS)}: {shq(staged)} && "
-                f"bash {shq(f'{APP_DIR}/as-runner.sh')} {SANDBOX_PYTHON} -I {shq(FILEOPS)} "
-                f"--request-file {shq(staged)}",
-                timeout_seconds=TIMEOUT_SECONDS,
-            )
+        argv = [SANDBOX_PYTHON, "-I", FILEOPS, payload]
+        result: CommandResult | None = None
+        if len(json.dumps(argv, ensure_ascii=True)) <= INLINE_ARGV_BYTES:
+            try:
+                result = await self._workspace.run(argv, timeout=TIMEOUT_SECONDS)
+            except ValueError:
+                result = None
+        if result is None:
+            result = await self._staged(payload)
         try:
             response: object = json.loads(result.stdout)
         except ValueError:
@@ -44,3 +55,23 @@ class SandboxFiles:
         if "error" in body:
             raise FileOpRefused(str(body["error"]))
         return body
+
+    async def _staged(self, payload: str) -> CommandResult:
+        staged = f"{RUNNER_TMP}/fileops-{uuid4().hex}.json"
+        encoded = base64.b64encode(payload.encode()).decode("ascii")
+        try:
+            for start in range(0, len(encoded), STAGE_CHUNK_BYTES):
+                chunk = encoded[start : start + STAGE_CHUNK_BYTES]
+                appended = await self._workspace.run(
+                    ["bash", "-c", _APPEND, "stage", chunk, staged], timeout=TIMEOUT_SECONDS
+                )
+                if appended.exit_code != 0:
+                    raise RuntimeError(f"could not stage a fileops request: {appended.stderr.strip()[-500:]}")
+            # fileops.py deletes the request file once it has read it.
+            return await self._workspace.run(
+                [SANDBOX_PYTHON, "-I", FILEOPS, "--request-file", staged], timeout=TIMEOUT_SECONDS
+            )
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self._workspace.run(["rm", "-f", "--", staged], timeout=TIMEOUT_SECONDS)
+            raise

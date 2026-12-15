@@ -11,6 +11,8 @@ from typing import cast
 
 import yaml
 
+from factory.execution import ENV_VAR as EXECUTION_ENV
+from factory.execution import parse_execution
 from scripts.common import ROOT, Check, command_check, load_environment, print_checks, require_values
 from scripts.database import database_checks
 
@@ -157,9 +159,18 @@ def local_checks(
         Check(f"env {check.name}", check.ok, check.detail, required=require_secrets)
         for check in {check.name: check for check in env_checks}.values()
     )
+    checks.append(execution_check(environment))
     if database:
         checks.extend(database_checks(environment))
     return checks
+
+
+def execution_check(environment: dict[str, str]) -> Check:
+    try:
+        settings = parse_execution(environment.get(EXECUTION_ENV))
+    except ValueError as error:
+        return Check("execution mode", False, str(error))
+    return Check("execution mode", True, f"{settings.execution}: {settings.consequence}")
 
 
 def parser() -> argparse.ArgumentParser:

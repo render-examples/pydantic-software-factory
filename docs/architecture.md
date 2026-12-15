@@ -59,12 +59,15 @@ spent. Spend is counted in `py-factory-db`, so every Workflow instance enforces 
 The agent loop runs in the Workflow task, so the model key never leaves Workflow compute and the sandbox has no route
 to the model provider. Everything the agent does runs in the sandbox as the unprivileged `factory` user:
 
-- **Commands** go through `SandboxWorkspace`, a commands-only Pydantic AI workspace.
+- **Commands** go through `SandboxWorkspace`, a commands-only Pydantic AI workspace, by default. With
+  `FACTORY_EXECUTION=harness-sandbox` they go through an attach-only Pydantic AI Harness `RenderSandbox` instead,
+  wrapped the same way (see [Execution modes](execution-modes.md)).
 - **File operations** are sent to `sandbox/fileops.py`, a stdlib helper installed in every snapshot. One request
   reads a window of a file, applies a batch of exact replacements, writes a file, lists files, or greps, and returns
   only what the model asked for. File contents never round-trip through the host: an edit sends the old and new text,
   not the file. Paths are resolved in the sandbox, symlinks included, and must stay inside the repository; `.git` is
-  never writable. A request too large for one command argument is uploaded to a staging file instead.
+  never writable. Requests go through the run's workspace in every mode; one too large for one command argument is
+  staged by the runner in chunks instead.
 
 Snapshots record a hash of the factory scripts they were built with. A sandbox restored from a snapshot with other
 scripts is discarded and the snapshot rebuilt once, so a deployment that changes `fileops.py` or any other sandbox

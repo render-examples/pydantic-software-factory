@@ -11,7 +11,25 @@ MAX_COMMAND_SECONDS = 30 * 60
 KILL_GRACE_SECONDS = 5
 
 
+def limited_command(
+    command: WorkspaceCommand, *, shell: bool, env: Mapping[str, str] | None, timeout: float | None
+) -> tuple[str, float]:
+    """The shell text that runs `command` under `timeout --kill-after`, and its limit in seconds.
+
+    Both sandbox backends run this text as the runner, so commands behave the same in every execution mode.
+    """
+    text = (
+        " ".join(shq(part) for part in command) if not isinstance(command, str) else command if shell else shq(command)
+    )
+    if env:
+        text = f"export {' '.join(f'{key}={shq(value)}' for key, value in sorted(env.items()))}\n{text}"
+    seconds = min(timeout or DEFAULT_COMMAND_SECONDS, MAX_COMMAND_SECONDS)
+    return f"timeout --kill-after={KILL_GRACE_SECONDS}s {seconds:g} bash -c {shq(text)}", seconds
+
+
 class SandboxWorkspace:
+    """The legacy backend: a commands-only workspace over the factory's own Sandbox client."""
+
     def __init__(self, sandbox: Sandbox) -> None:
         self.sandbox = sandbox
         self.ref = WorkspaceRef(provider="render", id=sandbox.id)
@@ -27,13 +45,6 @@ class SandboxWorkspace:
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,  # noqa: ASYNC109
     ) -> CommandResult:
-        if isinstance(command, str):
-            text = command if shell else shq(command)
-        else:
-            text = " ".join(shq(part) for part in command)
-        if env:
-            text = f"export {' '.join(f'{key}={shq(value)}' for key, value in sorted(env.items()))}\n{text}"
-        seconds = min(timeout or DEFAULT_COMMAND_SECONDS, MAX_COMMAND_SECONDS)
-        limited = f"timeout --kill-after={KILL_GRACE_SECONDS}s {seconds:g} bash -c {shq(text)}"
+        limited, seconds = limited_command(command, shell=shell, env=env, timeout=timeout)
         result = await self.sandbox.exec(limited, timeout_seconds=seconds + KILL_GRACE_SECONDS, as_runner=True)
         return CommandResult(exit_code=result.exit_code, stdout=result.stdout, stderr=result.stderr)

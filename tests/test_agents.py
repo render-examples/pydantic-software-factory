@@ -13,14 +13,20 @@ from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
 
 import pytest
+from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.anthropic import AnthropicModelName
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.workspaces import CommandResult, Workspace, WorkspaceRef
 
+from factory.agents.backends import HarnessBackend, LegacyBackend, SandboxBackend
 from factory.agents.errors import AgentError
-from factory.agents.files import FILEOPS, FileOpRefused, SandboxFiles
+from factory.agents.files import FILEOPS, INLINE_ARGV_BYTES, FileOpRefused, SandboxFiles
+from factory.agents.harness_sandbox import AS_RUNNER as HARNESS_AS_RUNNER
+from factory.agents.harness_sandbox import FactorySandbox, RunnerSandboxBackend
 from factory.agents.registry import AGENTS, IMPLEMENTER, PR_REVIEWER, SPEC_WRITER, TRIAGE
 from factory.agents.run import run_agent
+from factory.agents.tools import AgentDeps
 from factory.agents.workspace import (
     DEFAULT_COMMAND_SECONDS,
     KILL_GRACE_SECONDS,
@@ -92,6 +98,44 @@ class LocalSandbox:
 
     async def close(self) -> None:
         return None
+
+
+class LocalHarnessBackend(RunnerSandboxBackend):
+    """The real `RunnerSandboxBackend` wrapping, with the harness's Render launch replaced by a local exec."""
+
+    def __init__(self, local: LocalSandbox, ref: WorkspaceRef) -> None:
+        super().__init__(ref=ref, allow_internet_access=False, working_dir=REPO_DIR)
+        self.local = local
+        self.launches: list[tuple[list[str], float]] = []
+
+    async def working_dir(self) -> str:
+        return REPO_DIR
+
+    async def launch(self, argv: list[str], *, timeout: float) -> CommandResult:  # noqa: ASYNC109
+        self.launches.append((argv, timeout))
+        assert argv[:4] == ["bash", HARNESS_AS_RUNNER, "bash", "-c"]
+        result = await self.local.exec(argv[4], timeout_seconds=timeout, as_runner=True)
+        return CommandResult(exit_code=result.exit_code, stdout=result.stdout, stderr=result.stderr)
+
+
+class LocalFactorySandbox(FactorySandbox):
+    def __init__(self, local: LocalSandbox) -> None:
+        super().__init__()
+        self.local = local
+        self.attached: list[LocalHarnessBackend] = []
+
+    def attach(self, ctx: RunContext[AgentDeps], ref: WorkspaceRef) -> RunnerSandboxBackend:
+        assert ref == WorkspaceRef(provider="render", id=self.local.id)
+        backend = LocalHarnessBackend(self.local, ref)
+        self.attached.append(backend)
+        return backend
+
+
+BACKENDS = ("legacy", "harness")
+
+
+def make_backend(kind: str, sandbox: LocalSandbox) -> SandboxBackend:
+    return LegacyBackend() if kind == "legacy" else HarnessBackend(LocalFactorySandbox(sandbox))
 
 
 Step = Callable[[list[ModelMessage], AgentInfo], ModelResponse]
@@ -177,7 +221,8 @@ def test_only_the_implementer_writes() -> None:
         (IMPLEMENTER, {"read_file", "list_files", "grep", "run_command", "edit_file", "write_file"}),
     ],
 )
-async def test_each_agent_gets_exactly_its_tools(agent: Any, tools: set[str], repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_each_agent_gets_exactly_its_tools(kind: str, agent: Any, tools: set[str], repo: Path) -> None:
     offered: list[set[str]] = []
 
     def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -185,14 +230,31 @@ async def test_each_agent_gets_exactly_its_tools(agent: Any, tools: set[str], re
         raise RuntimeError("stop")
 
     with pytest.raises(RuntimeError, match="stop"):
-        await run_agent(agent, "go", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=FunctionModel(respond))
+        await run_agent(
+            agent,
+            "go",
+            event_ids=EVENT_IDS,
+            sandbox=(local := LocalSandbox(repo)),
+            backend=make_backend(kind, local),
+            model=FunctionModel(respond),
+        )
     assert offered == [tools]
 
 
-async def test_run_returns_validated_output_and_emits_usage(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_run_returns_validated_output_and_emits_usage(
+    kind: str, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     submits(TRIAGE_OUTPUT)
     model, _ = scripted()
-    result = await run_agent(TRIAGE, "triage this", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=model)
+    result = await run_agent(
+        TRIAGE,
+        "triage this",
+        event_ids=EVENT_IDS,
+        sandbox=(local := LocalSandbox(repo)),
+        backend=make_backend(kind, local),
+        model=model,
+    )
     assert result.model_dump(by_alias=True)["decision"] == "draft"
     event = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert {key: event[key] for key in ("event", "trace_id", "run_id", "repo", "subject", "agent_id", "requests")} == {
@@ -206,7 +268,8 @@ async def test_run_returns_validated_output_and_emits_usage(repo: Path, capsys: 
     }
 
 
-async def test_implementer_edits_files_inside_the_sandbox(repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_implementer_edits_files_inside_the_sandbox(kind: str, repo: Path) -> None:
     submits(IMPLEMENTATION)
     model, seen = scripted(
         ("read_file", {"path": "src/app.py"}),
@@ -215,7 +278,9 @@ async def test_implementer_edits_files_inside_the_sandbox(repo: Path) -> None:
         ("grep", {"pattern": "hi", "path": "src"}),
     )
     sandbox = LocalSandbox(repo)
-    await run_agent(IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=sandbox, model=model)
+    await run_agent(
+        IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=sandbox, backend=make_backend(kind, sandbox), model=model
+    )
 
     assert (repo / "src" / "app.py").read_text() == "def greet():\n    return 'hi'\n"
     assert (repo / "src" / "new" / "module.py").read_text() == "VALUE = 1\n"
@@ -229,7 +294,8 @@ async def test_implementer_edits_files_inside_the_sandbox(repo: Path) -> None:
     assert all(as_runner for _, _, as_runner in file_calls)
 
 
-async def test_a_refused_edit_is_reported_to_the_model_and_changes_nothing(repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_a_refused_edit_is_reported_to_the_model_and_changes_nothing(kind: str, repo: Path) -> None:
     submits(IMPLEMENTATION)
     model, seen = scripted(
         (
@@ -241,32 +307,55 @@ async def test_a_refused_edit_is_reported_to_the_model_and_changes_nothing(repo:
         ),
         ("write_file", {"path": "../escape.txt", "content": "x"}),
     )
-    await run_agent(IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=model)
+    await run_agent(
+        IMPLEMENTER,
+        "implement",
+        event_ids=EVENT_IDS,
+        sandbox=(local := LocalSandbox(repo)),
+        backend=make_backend(kind, local),
+        model=model,
+    )
     assert seen[0] == "Error: edit 2: old_text was not found in src/app.py. No edits were applied."
     assert seen[1] == "Error: ../escape.txt is outside the repository"
     assert (repo / "src" / "app.py").read_text().startswith("def greet")
     assert not (repo.parent / "escape.txt").exists()
 
 
-async def test_read_only_agents_cannot_redirect_or_run_unlisted_commands(repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_read_only_agents_cannot_redirect_or_run_unlisted_commands(kind: str, repo: Path) -> None:
     submits(TRIAGE_OUTPUT)
     model, seen = scripted(
         ("run_command", {"command": "echo hi > src/written.txt"}),
         ("run_command", {"command": 'python3 -c \'open("src/written.txt", "w")\''}),
         ("run_command", {"command": "git --version"}),
     )
-    await run_agent(TRIAGE, "triage", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=model)
+    await run_agent(
+        TRIAGE,
+        "triage",
+        event_ids=EVENT_IDS,
+        sandbox=(local := LocalSandbox(repo)),
+        backend=make_backend(kind, local),
+        model=model,
+    )
     assert not (repo / "src" / "written.txt").exists()
     assert "git version" in seen[-1]
 
 
-async def test_turn_limit_maps_to_max_turns(repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_turn_limit_maps_to_max_turns(kind: str, repo: Path) -> None:
     def loop(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
         return ModelResponse(parts=[ToolCallPart("list_files", {"path": "src"})])
 
     limited = replace(TRIAGE, max_turns=2)
     with pytest.raises(AgentError) as raised:
-        await run_agent(limited, "go", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=FunctionModel(loop))
+        await run_agent(
+            limited,
+            "go",
+            event_ids=EVENT_IDS,
+            sandbox=(local := LocalSandbox(repo)),
+            backend=make_backend(kind, local),
+            model=FunctionModel(loop),
+        )
     assert raised.value.code == "max_turns"
 
 
@@ -301,31 +390,64 @@ async def test_a_command_that_runs_over_its_limit_reports_exit_124(repo: Path) -
     assert result.exit_code == 124
 
 
-async def test_large_requests_are_uploaded_instead_of_passed_as_an_argument(repo: Path) -> None:
+def file_workspace(kind: str, sandbox: LocalSandbox) -> Workspace:
+    ref = WorkspaceRef(provider="render", id=sandbox.id)
+    backend = SandboxWorkspace(sandbox) if kind == "legacy" else LocalHarnessBackend(sandbox, ref)
+    return Workspace(backend)
+
+
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_large_requests_are_staged_by_the_runner_in_chunks(kind: str, repo: Path) -> None:
     sandbox = LocalSandbox(repo)
-    files = SandboxFiles(sandbox, str(repo))
+    files = SandboxFiles(file_workspace(kind, sandbox), str(repo))
     content = "x = '''" + "q'" * 70_000 + "'''\n"
     result = await files.request("write", path="big.py", content=content)
     assert result["bytes"] == len(content)
     assert (repo / "big.py").read_text() == content
-    [staged] = sandbox.uploads
-    assert staged.endswith(".json")
-    command, _, as_runner = sandbox.calls[-1]
-    assert not as_runner
-    assert command.startswith("chown ")
-    assert "--request-file" in command
-    assert not Path(sandbox._local(staged)).exists()
+    assert sandbox.uploads == {}
+    assert all(as_runner for _, _, as_runner in sandbox.calls)
+    appends = [command for command, _, _ in sandbox.calls if "base64 -d" in command]
+    assert len(appends) >= 3
+    final = sandbox.calls[-1][0]
+    assert "--request-file" in final
+    staged = re.search(r"(/[^' ]*fileops-[0-9a-f]+\.json)", final)
+    assert staged is not None
+    assert not Path(sandbox._local(staged.group(1))).exists()
 
 
-async def test_small_requests_travel_inline(repo: Path) -> None:
+async def test_a_backend_that_refuses_a_long_argument_falls_back_to_staging(repo: Path) -> None:
     sandbox = LocalSandbox(repo)
-    await SandboxFiles(sandbox, str(repo)).request("read", path="src/app.py")
+    harness = LocalHarnessBackend(sandbox, WorkspaceRef(provider="render", id=sandbox.id))
+    original = harness.launch
+    refused: list[int] = []
+
+    async def launch(argv: list[str], *, timeout: float) -> CommandResult:  # noqa: ASYNC109
+        if len(argv[4]) > 52 * 1024:
+            refused.append(len(argv[4]))
+            raise ValueError("Command and environment exceed the remote exec argument limit")
+        return await original(argv, timeout=timeout)
+
+    harness.launch = launch  # type: ignore[method-assign]
+    content = "y" * 58_000
+    assert len(content) < INLINE_ARGV_BYTES
+    await SandboxFiles(Workspace(harness), str(repo)).request("write", path="mid.txt", content=content)
+    assert refused
+    assert (repo / "mid.txt").read_text() == content
+    assert "--request-file" in sandbox.calls[-1][0]
+
+
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_small_requests_travel_inline(kind: str, repo: Path) -> None:
+    sandbox = LocalSandbox(repo)
+    await SandboxFiles(file_workspace(kind, sandbox), str(repo)).request("read", path="src/app.py")
     assert sandbox.uploads == {}
     assert len(sandbox.calls) == 1
+    assert sandbox.calls[0][2]
 
 
-async def test_refusals_and_failures_are_distinguished(repo: Path) -> None:
-    files = SandboxFiles(LocalSandbox(repo), str(repo))
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_refusals_and_failures_are_distinguished(kind: str, repo: Path) -> None:
+    files = SandboxFiles(file_workspace(kind, LocalSandbox(repo)), str(repo))
     with pytest.raises(FileOpRefused, match="does not exist"):
         await files.request("read", path="missing.py")
     with pytest.raises(RuntimeError, match="malformed request"):

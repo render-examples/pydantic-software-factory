@@ -109,6 +109,15 @@ def test_install_tools_uses_pinned_uv_managed_python_312_and_venv() -> None:
     assert "node" not in source.lower()
 
 
+def test_every_snapshot_has_python3_on_the_exec_path_for_the_harness_backend() -> None:
+    install = script("install-tools.sh")
+    assert "have python3" in install
+    assert "/usr/local/bin/python3" in install
+    verify = script("verify.sh")
+    assert "command -v python3" in verify
+    assert "python3 -I -c" in verify
+
+
 def test_detach_validates_paths_and_writes_exit_atomically() -> None:
     source = script("detach.sh")
     assert "/tmp/factory-detached-" in source

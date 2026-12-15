@@ -51,8 +51,11 @@ GROUP_KEYS: Mapping[str, tuple[str, ...]] = {
         "GITHUB_API_URL",
         "LOGFIRE_ENVIRONMENT",
         "LOGFIRE_PROJECT_URL",
+        "FACTORY_EXECUTION",
     ),
 }
+# Read only by the workflow service; never copied to the gateway's group.
+WORKFLOWS_ONLY_KEYS = ("FACTORY_EXECUTION",)
 
 
 def render_handoff(group_id: str | None = None) -> list[str]:

@@ -18,7 +18,7 @@ from factory.agents.tools import AgentDeps
 from factory.config_model import SpendSettings
 from factory.db import Db
 from factory.events import EventIds
-from tests.test_agents import TRIAGE_OUTPUT, LocalSandbox
+from tests.test_agents import BACKENDS, TRIAGE_OUTPUT, LocalSandbox, make_backend
 
 EVENT_IDS = EventIds("trace-1", "run-1", "acme/repo", "issue#1")
 
@@ -51,7 +51,8 @@ def test_spend_settings_reject_non_positive_ceilings() -> None:
         SpendSettings(day_usd=Decimal(0))
 
 
-async def test_an_exhausted_budget_stops_the_agent_as_a_spend_limit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_an_exhausted_budget_stops_the_agent_as_a_spend_limit(kind: str, tmp_path: Path) -> None:
     (tmp_path / "repo").mkdir()
     limits = SpendLimits[AgentDeps](budgets=[Budget(tokens=1, window="run")], store=InMemorySpendStore())
     with pytest.raises(AgentError) as raised:
@@ -59,7 +60,8 @@ async def test_an_exhausted_budget_stops_the_agent_as_a_spend_limit(tmp_path: Pa
             TRIAGE,
             "triage",
             event_ids=EVENT_IDS,
-            sandbox=LocalSandbox(tmp_path / "repo"),
+            sandbox=(local := LocalSandbox(tmp_path / "repo")),
+            backend=make_backend(kind, local),
             model=FunctionModel(listing_then_submit),
             spend=limits,
         )

@@ -105,6 +105,10 @@ file. Agent models are pinned in [`factory/agents/registry.py`](factory/agents/r
 and PR Reviewer, Claude Opus for Spec Writer and Implementer. See [Configuration](docs/configuration.md) for every
 setting and environment variable.
 
+Agents reach the sandbox through the factory's own client by default. `FACTORY_EXECUTION=harness-sandbox` on the
+Workflows service switches to an attach-only Pydantic AI Harness `RenderSandbox`; see
+[Execution modes](docs/execution-modes.md).
+
 ## Resources
 
 - [Quickstart](docs/quickstart.md) and [setup runbook](docs/runbooks/setup.md)
