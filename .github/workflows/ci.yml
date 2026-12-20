@@ -10,6 +10,11 @@ permissions:
 
 jobs:
   check:
+    name: check (${{ matrix.execution }})
+    strategy:
+      fail-fast: false
+      matrix:
+        execution: [legacy, harness-sandbox]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -26,6 +31,7 @@ jobs:
           --health-retries 10
     env:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      FACTORY_EXECUTION: ${{ matrix.execution }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -34,4 +40,7 @@ jobs:
       - name: Install shellcheck and ripgrep
         run: sudo apt-get update && sudo apt-get install --yes shellcheck ripgrep
       - run: uv sync --locked
-      - run: make check
+      - if: matrix.execution == 'legacy'
+        run: make check
+      - if: matrix.execution != 'legacy'
+        run: make test
