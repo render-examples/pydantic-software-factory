@@ -20,6 +20,8 @@ class DatabaseProbe(Protocol):
 
     async def pending_migrations(self) -> list[str]: ...
 
+    async def runs_in_flight(self) -> int: ...
+
     async def aclose(self) -> None: ...
 
 
@@ -39,6 +41,10 @@ class _FactoryDbProbe:
         from factory.db import pending_migrations
 
         return await pending_migrations(self._db)
+
+    async def runs_in_flight(self) -> int:
+        rows = await self._db.query("select count(*) as running from runs where state = 'running'")
+        return int(rows[0]["running"])
 
     async def aclose(self) -> None:
         await self._db.aclose()
@@ -104,11 +110,30 @@ async def check_database_async(url: str, *, open_db: OpenDb | None = None) -> li
         if pending:
             detail = f"{len(pending)} pending ({', '.join(pending)}); services apply them when they start"
             return [connected, Check("migrations current", False, detail, required=False)]
-        return [connected, Check("migrations current", True, "no pending migrations")]
+        current = Check("migrations current", True, "no pending migrations")
+        return [connected, current, await _in_flight(probe, secrets)]
     finally:
         with suppress(Exception):
             async with asyncio.timeout(TIMEOUT_SECONDS):
                 await probe.aclose()
+
+
+async def _in_flight(probe: DatabaseProbe, secrets: list[str]) -> Check:
+    name = "runs in flight"
+    try:
+        async with asyncio.timeout(TIMEOUT_SECONDS):
+            running = await probe.runs_in_flight()
+    except Exception as error:
+        return Check(name, False, _describe(error, secrets), required=False)
+    if running:
+        return Check(
+            name,
+            False,
+            f"{running} running; let them finish (or `/factory cancel` them) before changing FACTORY_EXECUTION, "
+            "and before any deploy while it is harness-workflows (see docs/execution-modes.md)",
+            required=False,
+        )
+    return Check(name, True, "none running; safe to change FACTORY_EXECUTION or deploy")
 
 
 def _unreachable(error: BaseException, secrets: list[str]) -> list[Check]:

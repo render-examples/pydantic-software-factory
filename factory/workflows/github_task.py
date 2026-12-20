@@ -27,7 +27,7 @@ from factory.runs import (
 )
 from factory.schemas.tasks import RepoInput
 from factory.threads import GitHubThread
-from factory.workflows.app import app
+from factory.workflows.app import activate, app
 
 InputT = TypeVar("InputT", bound=RepoInput)
 DataT = TypeVar("DataT")
@@ -120,6 +120,7 @@ def define_github_task(spec: GitHubTaskSpec[InputT], work: StageWork[InputT, Dat
             with (
                 tracing.attached(carried),
                 logfire.set_baggage(**baggage),
+                activate(ctx),
                 logfire.span(
                     "{title} on {repo} {thread}",
                     title=spec.title,

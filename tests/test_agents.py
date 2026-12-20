@@ -22,6 +22,7 @@ from pydantic_ai_harness.render_sandbox import RenderSandboxBackend
 from factory.agents.backends import HarnessBackend, LegacyBackend, SandboxBackend
 from factory.agents.errors import AgentError
 from factory.agents.files import FILEOPS, INLINE_ARGV_BYTES, FileOpRefused, SandboxFiles
+from factory.agents.grants import GrantSigner
 from factory.agents.harness_sandbox import AS_RUNNER as HARNESS_AS_RUNNER
 from factory.agents.harness_sandbox import FactorySandbox, RunnerWorkspace
 from factory.agents.registry import AGENTS, IMPLEMENTER, PR_REVIEWER, SPEC_WRITER, TRIAGE
@@ -127,8 +128,8 @@ class LocalRenderBackend(RenderSandboxBackend):
 
 
 class LocalFactorySandbox(FactorySandbox):
-    def __init__(self, local: LocalSandbox) -> None:
-        super().__init__()
+    def __init__(self, local: LocalSandbox, signer: GrantSigner | None = None) -> None:
+        super().__init__(signer=signer)
         self.local = local
         self.attached: list[LocalRenderBackend] = []
 

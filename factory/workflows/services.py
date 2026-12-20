@@ -34,35 +34,43 @@ def get_services() -> WorkflowServices:
 
 
 def _production_services() -> WorkflowServices:
-    from typing import Any, cast
+    from typing import cast
 
     from pydantic import BaseModel
-    from pydantic_ai_harness.spend_limits import PostgresSpendStore
 
     from factory.agents import AgentDefinition, run_agent
     from factory.agents.registry import IMPLEMENTER, PR_REVIEWER, SPEC_WRITER, TRIAGE
     from factory.agents.spend import spend_limits
     from factory.changeset import publish
     from factory.config import get_config
-    from factory.db import workflows_db
     from factory.github import git_data
     from factory.sandbox import BranchRef, PullRef, build_snapshot, open_sandbox, sandbox_client
     from factory.schemas import Implementation, Review, SpecDraft, TriageDecision
+    from factory.workflows.spend_store import LazyPostgresSpendStore
 
-    stores: dict[int, PostgresSpendStore] = {}
+    spend_store = LazyPostgresSpendStore()
 
     async def agent(
         definition: AgentDefinition, run: Run, message: str, sandbox: Sandbox, timeout_seconds: float = 30 * 60
     ) -> BaseModel:
-        pool = await workflows_db().pool()
-        store = stores.setdefault(id(pool), PostgresSpendStore(cast(Any, pool)))
+        from factory.workflows.app import durable_agents
+
+        if durable_agents is not None:
+            return await run_agent(
+                definition,
+                message,
+                event_ids=run.event_ids,
+                sandbox=sandbox,
+                timeout_seconds=timeout_seconds,
+                durable=durable_agents,
+            )
         return await run_agent(
             definition,
             message,
             event_ids=run.event_ids,
             sandbox=sandbox,
             timeout_seconds=timeout_seconds,
-            spend=spend_limits(get_config().spend, store),
+            spend=spend_limits(get_config().spend, spend_store),
         )
 
     async def open_for_branch(repo: RepoContext, branch: str) -> OpenedRenderSandbox:
