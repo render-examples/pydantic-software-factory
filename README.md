@@ -10,6 +10,12 @@ tracing every run in Pydantic Logfire.
 You bring the repositories, prompts, verify commands, and approval gates your
 team needs. 
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/render-examples/pydantic-software-factory)
+
+> [!IMPORTANT]
+> The button only creates the Blueprint's paid resources, and the Blueprint expects groups it doesn't create. Read
+> [Deploy](#deploy) before you click it.
+
 ## How it works
 
 1. **Label an issue.** `factory:triage` starts Triage, which reads the issue and the repository, then asks up to five questions, declines, or has Spec Writer post a spec. Reply on the issue to answer it or ask for changes.
@@ -69,6 +75,15 @@ Only people with `minimum_permission` on the repository (`write` by default) can
 
 ## Deploy
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/render-examples/pydantic-software-factory)
+
+> [!IMPORTANT]
+> The button only creates the Blueprint's resources, which are paid: a Starter web service and a Basic-256mb Postgres
+> database. As linked, it deploys this repository; to deploy your fork, open
+> `https://render.com/deploy?repo=https://github.com/YOU/pydantic-software-factory` instead. Follow the
+> [setup runbook](docs/runbooks/setup.md) before you apply the Blueprint: it configures your fork, creates the sandbox
+> and environment groups the Blueprint expects, and lists the steps after applying it.
+
 You need a fork of this repository, a Render workspace with Sandboxes access, a Render API key, a model API key with a provider-side spend limit, admin access to each target repository, Python 3.11+, and [uv](https://docs.astral.sh/uv/).
 
 The [setup runbook](docs/runbooks/setup.md) walks through each step. Every command dry-runs unless you pass an
@@ -77,12 +92,15 @@ The [setup runbook](docs/runbooks/setup.md) walks through each step. Every comma
 1. **Configure your fork.** Add your repositories to `factory_config.py`, then run `uv sync --locked`,
    `uv run preflight`, and `make check`.
 2. **Apply the Blueprint.** [`render.yaml`](render.yaml) creates `py-factory-gateway` (Starter web service),
-   `py-factory-workflows` (Workflows), `py-factory-db` (Basic-256mb Postgres), and both environment groups. Then
-   give Workflows the database: `uv run setup-render --link-database --apply`.
+   `py-factory-workflows` (Workflows) and `py-factory-db` (Basic-256mb Postgres). It links the services to two
+   environment groups without creating them, so create the sandbox group and both environment groups first:
+   `uv run setup-render --apply-group`, then `uv run setup-render --env-groups --apply`. After applying, give
+   Workflows the database: `uv run setup-render --link-database --apply`.
 3. **Create the GitHub App.** `uv run setup-app --gateway-url https://YOUR-GATEWAY.onrender.com` builds the manifest;
    you submit it to GitHub and exchange the one-time code.
-4. **Fill in Render.** `uv run setup-render --apply-group` creates the sandbox group. You add secrets to the two
-   environment groups in the Dashboard.
+4. **Fill in Render.** Copy the App's credentials into the environment groups with
+   `uv run setup-render --env-groups --env-file tmp/github-app.env --apply`, add Logfire tokens in the Dashboard if
+   you want tracing, then redeploy both services.
 5. **Configure each repository.** `uv run setup-github OWNER/REPOSITORY --check`, then `--apply-labels`.
 6. **Verify.** Run `uv run doctor --remote`, confirm all six Workflows tasks registered, and label a disposable issue
    with `factory:triage`. A deployment is proven by the GitHub result, not a 202 or a queued task.
