@@ -15,6 +15,11 @@ Each repository is an exact `OWNER/NAME` key in `repos`:
 | `install` | No | Dependency command, run while the snapshot is built |
 | `egress` | No | Extra hosts the repository's sandboxes may reach, or `"allow-all"` |
 
+The shipped entry is the factory's own repository, `render-examples/pydantic-software-factory`. Its `verify` runs
+`make check` from a venv its `install` builds, minus shellcheck, which the sandbox snapshot doesn't have; its egress
+adds the hosts uv and pyright download from. In a fork, rename it to the fork's `OWNER/NAME` (the GitHub App can only
+be installed on repositories you administer), or replace it with your own.
+
 Sandboxes always reach `github.com`; list only the extra hosts `install` and `verify` need. To add a repository, see
 the [extension runbook](runbooks/extensions.md#add-a-repository).
 
