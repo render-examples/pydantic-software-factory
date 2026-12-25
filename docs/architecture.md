@@ -47,11 +47,14 @@ and one of two tool sets (`factory/agents/tools.py`):
   limited to read-only commands such as `git`, `rg` and `cat`, with no output redirection.
 - **Writing** (Implementer): the same plus `edit_file` and `write_file`, and an unrestricted `Shell`.
 
+The agent stack, `pydantic-ai-slim`, `pydantic-ai-harness` and the Render SDK (`render`), is pinned exactly in
+`pyproject.toml`. Harness is on 0.x releases, so upgrade the three together and rerun `make check`.
+
 All agents also carry Pydantic AI Harness capabilities for long runs: `ClearToolResults` keeps old tool output from
-filling the context window, `DetectLoops` notices repeated calls that make no progress, `RepairToolArguments`
-fixes malformed tool-call JSON, and `SpendLimits` stops an agent once a run, repository, or deployment budget is
-spent. Spend is counted in `py-factory-db`, so every Workflow instance enforces the same budgets (see
-[Spend budgets](configuration.md#spend-budgets)).
+filling the context window once a Pydantic AI `CompactionThreshold` of 120,000 tokens is reached, `DetectLoops`
+notices repeated calls that make no progress, `RepairToolArguments` fixes malformed tool-call JSON, and `SpendLimits`
+stops an agent once a run, repository, or deployment budget is spent. Spend is counted in `py-factory-db`, so every
+Workflow instance enforces the same budgets (see [Spend budgets](configuration.md#spend-budgets)).
 
 The agent loop runs in the Workflow task, so the model key never leaves Workflow compute and the sandbox has no route
 to the model provider. Everything the agent does runs in the sandbox as the unprivileged `factory` user:

@@ -8,7 +8,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai_harness import SpendLimits
-from pydantic_ai_harness.spend import Budget, InMemorySpendStore, PostgresSpendStore
+from pydantic_ai_harness.spend_limits import Budget, InMemorySpendStore, PostgresSpendStore
 
 from factory.agents.errors import AgentError
 from factory.agents.registry import TRIAGE

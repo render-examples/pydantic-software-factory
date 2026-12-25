@@ -183,6 +183,8 @@ class GeneratedRenderApi:
         group = retrieve_env_group.sync(group_id, client=self._client)
         if not isinstance(group, EnvGroup):
             raise RuntimeError(f"could not read env group {group_id}: {_error_text(group)}")
+        if isinstance(group.env_vars, Unset):
+            raise RuntimeError(f"could not read the variables of env group {group_id}: the API key can't read them")
         return {env_var.key for env_var in group.env_vars}
 
     def set_env_group_var(self, group_id: str, key: str, value: str) -> None:

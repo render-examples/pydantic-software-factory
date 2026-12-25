@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pydantic_ai import RunContext
 from pydantic_ai_harness import SpendLimits
-from pydantic_ai_harness.spend import BatchSpendStore, Budget
+from pydantic_ai_harness.spend_limits import BatchSpendStore, Budget
 
 from factory.agents.tools import AgentDeps
 from factory.config_model import SpendSettings
