@@ -15,11 +15,10 @@ Each repository is an exact `OWNER/NAME` key in `repos`:
 | `install` | No | Dependency command, run while the snapshot is built |
 | `egress` | No | Extra hosts the repository's sandboxes may reach, or `"allow-all"` |
 
-The shipped entry is the factory's own repository, `render-examples/pydantic-software-factory`. Its `install` runs
-`uv sync --frozen` into `/opt/factory/scratch/home/project-venv`, and its `verify` runs the same ruff, pyright and
-pytest commands as `make check` from that venv (shellcheck is left out because the sandbox snapshot doesn't have it).
-Its egress is `pypi.org` and `files.pythonhosted.org` for uv, plus `nodejs.org`, where pyright's PyPI wrapper fetches
-Node.js.
+The shipped entry is the factory's own repository, `render-examples/pydantic-software-factory`. Its `verify` runs
+`make check` from a venv its `install` builds, minus shellcheck, which the sandbox snapshot doesn't have; its egress
+adds the hosts uv and pyright download from. In a fork, rename it to the fork's `OWNER/NAME` (the GitHub App can only
+be installed on repositories you administer), or replace it with your own.
 
 Sandboxes always reach `github.com`; list only the extra hosts `install` and `verify` need. To add a repository, see
 the [extension runbook](runbooks/extensions.md#add-a-repository).

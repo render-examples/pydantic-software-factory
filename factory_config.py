@@ -14,7 +14,7 @@ PROJECT_VENV = "/opt/factory/scratch/home/project-venv"
 
 CONFIG = FactoryConfig(
     repos={
-        # The factory's own repository: the default target, so a fresh deployment works on itself.
+        # The factory's own repository, so a deployment of it works on itself. A fork renames this to its OWNER/NAME.
         # The install and verify commands mirror `make check`, minus shellcheck (not in the sandbox snapshot).
         # Pyright's PyPI wrapper fetches Node.js from nodejs.org on first use; install warms it into the snapshot.
         "render-examples/pydantic-software-factory": RepoConfig(
