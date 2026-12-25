@@ -16,11 +16,13 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.anthropic import AnthropicModelName
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RequestUsage
 
 from factory.agents.errors import AgentError
 from factory.agents.files import FILEOPS, FileOpRefused, SandboxFiles
 from factory.agents.registry import AGENTS, IMPLEMENTER, PR_REVIEWER, SPEC_WRITER, TRIAGE
 from factory.agents.run import run_agent
+from factory.agents.tools import COMPACT_AFTER_TOKENS
 from factory.agents.workspace import (
     DEFAULT_COMMAND_SECONDS,
     KILL_GRACE_SECONDS,
@@ -149,19 +151,47 @@ def test_registry_uses_explicit_supported_anthropic_models() -> None:
     assert configured <= set(get_args(literal))
 
 
-@pytest.mark.parametrize("writes", [False, True])
-def test_old_tool_results_are_cleared_past_the_compaction_threshold(writes: bool) -> None:
-    from pydantic_ai.capabilities import CompactionThreshold
-    from pydantic_ai_harness import ClearToolResults
+def compaction_run(reported_tokens: int) -> tuple[FunctionModel, list[list[str]]]:
+    """A model that runs ten large distinct commands, reporting `reported_tokens` of input on the last one, and records
+    the tool results each request carries."""
+    calls = 10
+    sent: list[list[str]] = []
 
-    from factory.agents.tools import COMPACT_AFTER_TOKENS, capabilities
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        sent.append(
+            [
+                str(part.content)
+                for message in messages
+                if isinstance(message, ModelRequest)
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            ]
+        )
+        step = sum(isinstance(message, ModelResponse) for message in messages)
+        if step < calls:
+            usage = RequestUsage(input_tokens=reported_tokens if step == calls - 1 else 1_000, output_tokens=10)
+            command = f"head -c 40000 big.txt; echo call-{step}"
+            return ModelResponse(parts=[ToolCallPart("run_command", {"command": command})], usage=usage)
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, IMPLEMENTATION)])
 
-    found = capabilities(writes=writes)
-    threshold = next(item for item in found if isinstance(item, CompactionThreshold))
-    clear = next(item for item in found if isinstance(item, ClearToolResults))
-    assert (threshold.tokens, threshold.fraction) == (COMPACT_AFTER_TOKENS, None)
-    assert COMPACT_AFTER_TOKENS == 120_000
-    assert (clear.keep_pairs, clear.min_clear_tokens) == (6, 20_000)
+    return FunctionModel(respond), sent
+
+
+@pytest.mark.parametrize(("reported_tokens", "cleared"), [(COMPACT_AFTER_TOKENS + 5_000, 4), (50_000, 0)])
+async def test_old_tool_results_are_cleared_once_the_history_passes_the_compaction_threshold(
+    repo: Path, reported_tokens: int, cleared: int
+) -> None:
+    submits(IMPLEMENTATION)
+    (repo / "big.txt").write_text("x" * 40_000)
+    model, sent = compaction_run(reported_tokens)
+    await run_agent(IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=model)
+
+    final = sent[-1]
+    assert len(final) == 10
+    kept = [result for result in final if "call-" in result]
+    assert len(final) - len(kept) == cleared
+    # The newest results are the ones kept.
+    assert [result.rsplit("call-", 1)[1].strip() for result in kept] == [str(n) for n in range(cleared, 10)]
 
 
 def test_only_the_implementer_writes() -> None:
