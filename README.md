@@ -93,12 +93,15 @@ The [setup runbook](docs/runbooks/setup.md) walks through each step. Every comma
 1. **Configure your fork.** Add your repositories to `factory_config.py`, then run `uv sync --locked`,
    `uv run preflight`, and `make check`.
 2. **Apply the Blueprint.** [`render.yaml`](render.yaml) creates `py-factory-gateway` (Starter web service),
-   `py-factory-workflows` (Workflows), `py-factory-db` (Basic-256mb Postgres), and both environment groups. Then
-   give Workflows the database: `uv run setup-render --link-database --apply`.
+   `py-factory-workflows` (Workflows) and `py-factory-db` (Basic-256mb Postgres). It links the services to two
+   environment groups without creating them, so create the sandbox group and both environment groups first:
+   `uv run setup-render --apply-group`, then `uv run setup-render --env-groups --apply`. After applying, give
+   Workflows the database: `uv run setup-render --link-database --apply`.
 3. **Create the GitHub App.** `uv run setup-app --gateway-url https://YOUR-GATEWAY.onrender.com` builds the manifest;
    you submit it to GitHub and exchange the one-time code.
-4. **Fill in Render.** `uv run setup-render --apply-group` creates the sandbox group. You add secrets to the two
-   environment groups in the Dashboard.
+4. **Fill in Render.** Copy the App's credentials into the environment groups with
+   `uv run setup-render --env-groups --env-file tmp/github-app.env --apply`, add Logfire tokens in the Dashboard if
+   you want tracing, then redeploy both services.
 5. **Configure each repository.** `uv run setup-github OWNER/REPOSITORY --check`, then `--apply-labels`.
 6. **Verify.** Run `uv run doctor --remote`, confirm all six Workflows tasks registered, and label a disposable issue
    with `factory:triage`. A deployment is proven by the GitHub result, not a 202 or a queued task.
