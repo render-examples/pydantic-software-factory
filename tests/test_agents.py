@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -7,17 +8,19 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Literal, get_args, get_origin
+from typing import Any, Literal, cast, get_args, get_origin
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.anthropic import AnthropicModelName
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RequestUsage
 from pydantic_ai.workspaces import CommandResult, Workspace, WorkspaceCommand, WorkspaceRef
 from pydantic_ai_harness.render_sandbox import RenderSandboxBackend
+from render.sandbox.types import SandboxExecEvent, SandboxExecExit, SandboxExecOutput
 
 from factory.agents.backends import HarnessBackend, LegacyBackend, SandboxBackend
 from factory.agents.errors import AgentError
@@ -27,6 +30,7 @@ from factory.agents.harness_sandbox import AS_RUNNER as HARNESS_AS_RUNNER
 from factory.agents.harness_sandbox import FactorySandbox, RunnerWorkspace
 from factory.agents.registry import AGENTS, IMPLEMENTER, PR_REVIEWER, SPEC_WRITER, TRIAGE
 from factory.agents.run import run_agent
+from factory.agents.tools import COMPACT_AFTER_TOKENS
 from factory.agents.workspace import (
     DEFAULT_COMMAND_SECONDS,
     KILL_GRACE_SECONDS,
@@ -35,6 +39,7 @@ from factory.agents.workspace import (
 )
 from factory.events import EventIds
 from factory.sandbox import APP_DIR, REPO_DIR, RUN_AS, SANDBOX_PYTHON, SCRATCH_DIR, ExecResult, shq
+from factory.sandbox.client import MAX_COMMAND_BYTES, RenderSandbox, SandboxApi, SandboxClient
 
 ROOT = Path(__file__).resolve().parents[1]
 EVENT_IDS = EventIds("trace-1", "run-1", "acme/repo", "issue#1")
@@ -202,19 +207,51 @@ def test_registry_uses_explicit_supported_anthropic_models() -> None:
     assert configured <= set(get_args(literal))
 
 
-@pytest.mark.parametrize("writes", [False, True])
-def test_old_tool_results_are_cleared_past_the_compaction_threshold(writes: bool) -> None:
-    from pydantic_ai.capabilities import CompactionThreshold
-    from pydantic_ai_harness import ClearToolResults
+def compaction_run(reported_tokens: int) -> tuple[FunctionModel, list[list[str]]]:
+    """A model that runs ten large distinct commands, reporting `reported_tokens` of input on the last one, and records
+    the tool results each request carries."""
+    calls = 10
+    sent: list[list[str]] = []
 
-    from factory.agents.tools import COMPACT_AFTER_TOKENS, capabilities
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        sent.append(
+            [
+                str(part.content)
+                for message in messages
+                if isinstance(message, ModelRequest)
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            ]
+        )
+        step = sum(isinstance(message, ModelResponse) for message in messages)
+        if step < calls:
+            usage = RequestUsage(input_tokens=reported_tokens if step == calls - 1 else 1_000, output_tokens=10)
+            command = f"head -c 40000 big.txt; echo call-{step}"
+            return ModelResponse(parts=[ToolCallPart("run_command", {"command": command})], usage=usage)
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, IMPLEMENTATION)])
 
-    found = capabilities(writes=writes)
-    threshold = next(item for item in found if isinstance(item, CompactionThreshold))
-    clear = next(item for item in found if isinstance(item, ClearToolResults))
-    assert (threshold.tokens, threshold.fraction) == (COMPACT_AFTER_TOKENS, None)
-    assert COMPACT_AFTER_TOKENS == 120_000
-    assert (clear.keep_pairs, clear.min_clear_tokens) == (6, 20_000)
+    return FunctionModel(respond), sent
+
+
+@pytest.mark.parametrize(("reported_tokens", "cleared"), [(COMPACT_AFTER_TOKENS + 5_000, 4), (50_000, 0)])
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_old_tool_results_are_cleared_once_the_history_passes_the_compaction_threshold(
+    kind: str, repo: Path, reported_tokens: int, cleared: int
+) -> None:
+    submits(IMPLEMENTATION)
+    (repo / "big.txt").write_text("x" * 40_000)
+    model, sent = compaction_run(reported_tokens)
+    sandbox = LocalSandbox(repo)
+    await run_agent(
+        IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=sandbox, backend=make_backend(kind, sandbox), model=model
+    )
+
+    final = sent[-1]
+    assert len(final) == 10
+    kept = [result for result in final if "call-" in result]
+    assert len(final) - len(kept) == cleared
+    # The newest results are the ones kept.
+    assert [result.rsplit("call-", 1)[1].strip() for result in kept] == [str(n) for n in range(cleared, 10)]
 
 
 def test_only_the_implementer_writes() -> None:
@@ -444,6 +481,63 @@ async def test_a_backend_that_refuses_a_long_argument_falls_back_to_staging(repo
     assert refused
     assert (repo / "mid.txt").read_text() == content
     assert "--request-file" in sandbox.calls[-1][0]
+
+
+async def test_a_cancelled_staging_does_not_wait_on_a_cleanup_command() -> None:
+    commands: list[list[str]] = []
+    started = asyncio.Event()
+
+    class HangingWorkspace:
+        async def run(self, command: list[str], *, timeout: float | None = None) -> CommandResult:  # noqa: ASYNC109
+            commands.append(command)
+            if command[0] == "bash":
+                started.set()
+                await asyncio.Event().wait()
+            return CommandResult(exit_code=0, stdout="", stderr="")
+
+    files = SandboxFiles(cast(Workspace, HangingWorkspace()), "/repo")
+    task = asyncio.create_task(files.request("write", path="big.txt", content="z" * (INLINE_ARGV_BYTES + 1)))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [command[0] for command in commands] == ["bash"]
+
+
+class ArgLimitedApi:
+    """Render's exec API reduced to what matters here: it runs the command as one argument, which Linux refuses past
+    128 KiB (MAX_ARG_STRLEN), and otherwise runs it on the local sandbox."""
+
+    def __init__(self, local: LocalSandbox) -> None:
+        self.local = local
+        self.sizes: list[int] = []
+
+    def exec(self, sandbox_id: str, command: str) -> AsyncIterator[SandboxExecEvent]:
+        self.sizes.append(len(command.encode()))
+
+        async def stream() -> AsyncIterator[SandboxExecEvent]:
+            if len(command.encode()) > 128 * 1024:
+                yield SandboxExecOutput("stderr", "bash: Argument list too long")
+                yield SandboxExecExit(126)
+                return
+            result = await self.local.exec(command)
+            yield SandboxExecOutput("stdout", result.stdout)
+            yield SandboxExecOutput("stderr", result.stderr)
+            yield SandboxExecExit(result.exit_code)
+
+        return stream()
+
+
+async def test_a_quoted_legacy_command_over_the_argument_limit_is_staged(repo: Path) -> None:
+    api = ArgLimitedApi(LocalSandbox(repo))
+    sandbox = RenderSandbox(LocalSandbox.id, SandboxClient(cast(SandboxApi, api)))
+    # Quotes grow ~40x through the legacy path's three layers of shell quoting, so this ~43 KB argv is ~300 KB once
+    # RenderSandbox has wrapped it.
+    content = "print('hello', 'world')\n" * 1_700
+    assert len(json.dumps([SANDBOX_PYTHON, "-I", FILEOPS, content])) < INLINE_ARGV_BYTES
+    await SandboxFiles(Workspace(SandboxWorkspace(sandbox)), str(repo)).request("write", path="big.py", content=content)
+    assert (repo / "big.py").read_text() == content
+    assert max(api.sizes) <= MAX_COMMAND_BYTES
 
 
 @pytest.mark.parametrize("kind", BACKENDS)

@@ -41,6 +41,9 @@ GitHub ──webhook──▶ Gateway ──task──▶ Workflows ──comman
 
 See [Architecture](docs/architecture.md) for state, agents, and tracing in depth.
 
+`FACTORY_EXECUTION` on the Workflows service selects how agents reach their sandbox; see
+[Execution modes](docs/execution-modes.md).
+
 ## How work arrives
 
 | Trigger | Apply to | Starts |
@@ -105,11 +108,6 @@ Labels, the `/factory` command prefix, `minimum_permission`, limits, spend budge
 file. Agent models are pinned in [`factory/agents/registry.py`](factory/agents/registry.py): Claude Sonnet for Triage
 and PR Reviewer, Claude Opus for Spec Writer and Implementer. See [Configuration](docs/configuration.md) for every
 setting and environment variable.
-
-Agents reach the sandbox through the factory's own client by default. `FACTORY_EXECUTION=harness-sandbox` on the
-Workflows service switches to an attach-only Pydantic AI Harness `RenderSandbox`, and `harness-workflows` also runs
-each model request, shell command and file write as a chained Render Workflows task, with signed sandbox grants,
-30-day task-state retention and separate traces; see [Execution modes](docs/execution-modes.md).
 
 ## Resources
 
