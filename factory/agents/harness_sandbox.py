@@ -75,7 +75,10 @@ class FactorySandbox(RenderSandbox[AgentDeps]):
 
     def __post_init__(self) -> None:
         if self.allow_internet_access or self.env or self.desktop or self.working_dir != REPO_DIR:
-            raise UserError("FactorySandbox only attaches to factory sandboxes: no internet, env or desktop options")
+            raise UserError(
+                "FactorySandbox only attaches to factory sandboxes: no internet access, env, desktop or working_dir "
+                "options"
+            )
         super().__post_init__()
 
     def get_workspace(self, ctx: RunContext[AgentDeps], *, ref: WorkspaceRef | None) -> WorkspaceBackend | None:

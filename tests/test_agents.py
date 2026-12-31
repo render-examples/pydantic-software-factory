@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -479,6 +480,27 @@ async def test_a_backend_that_refuses_a_long_argument_falls_back_to_staging(repo
     assert refused
     assert (repo / "mid.txt").read_text() == content
     assert "--request-file" in sandbox.calls[-1][0]
+
+
+async def test_a_cancelled_staging_does_not_wait_on_a_cleanup_command() -> None:
+    commands: list[list[str]] = []
+    started = asyncio.Event()
+
+    class HangingWorkspace:
+        async def run(self, command: list[str], *, timeout: float | None = None) -> CommandResult:  # noqa: ASYNC109
+            commands.append(command)
+            if command[0] == "bash":
+                started.set()
+                await asyncio.Event().wait()
+            return CommandResult(exit_code=0, stdout="", stderr="")
+
+    files = SandboxFiles(cast(Workspace, HangingWorkspace()), "/repo")
+    task = asyncio.create_task(files.request("write", path="big.txt", content="z" * (INLINE_ARGV_BYTES + 1)))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [command[0] for command in commands] == ["bash"]
 
 
 class ArgLimitedApi:

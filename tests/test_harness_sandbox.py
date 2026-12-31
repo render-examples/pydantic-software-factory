@@ -127,7 +127,7 @@ def test_the_capability_is_attach_only_without_internet_or_env() -> None:
         FactorySandbox(allow_internet_access=True)
     with pytest.raises(UserError):
         FactorySandbox(env={"GITHUB_TOKEN": "x"})
-    with pytest.raises(UserError):
+    with pytest.raises(UserError, match="working_dir"):
         FactorySandbox(working_dir="/tmp")
 
 

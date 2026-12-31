@@ -71,7 +71,8 @@ class SandboxFiles:
             return await self._workspace.run(
                 [SANDBOX_PYTHON, "-I", FILEOPS, "--request-file", staged], timeout=TIMEOUT_SECONDS
             )
-        except BaseException:
+        except Exception:
+            # Not on cancellation: the cleanup command would then hold the cancelled task for up to its timeout.
             with contextlib.suppress(Exception):
                 await self._workspace.run(["rm", "-f", "--", staged], timeout=TIMEOUT_SECONDS)
             raise
