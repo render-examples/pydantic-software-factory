@@ -17,6 +17,7 @@ from factory.agents.errors import SPEND_REFUSED, AgentError
 from factory.agents.grants import SandboxGrant
 from factory.agents.registry import get_agent
 from factory.agents.tools import AgentDeps
+from factory.agents.workspace import sandbox_ref
 from factory.events import EventIds, FactoryEvent, emit
 from factory.sandbox import Sandbox
 
@@ -132,7 +133,7 @@ def _durable_run(
     return _PreparedRun(
         durable.agent(definition.id),
         AgentDeps(repo=event_ids.repo, grant=grant),
-        WorkspaceRef(provider="render", id=sandbox.id),
+        sandbox_ref(sandbox),
         _run_metadata(event_ids),
     )
 
