@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        execution: [legacy, harness-sandbox]
+        execution: [legacy, harness-sandbox, harness-workflows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -32,6 +32,8 @@ jobs:
     env:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
       FACTORY_EXECUTION: ${{ matrix.execution }}
+      # A throwaway test value, not a secret: the worker needs one to start in harness-workflows mode.
+      FACTORY_SANDBOX_SIGNING_KEY: ci-only-test-key-not-a-secret-0123456789abcdef
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

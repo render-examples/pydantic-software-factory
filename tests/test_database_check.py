@@ -6,6 +6,7 @@ import ssl
 import pytest
 
 import scripts.database as database
+from factory.db import Db
 from factory.db.pool import connect_options
 from scripts.common import print_checks
 from scripts.database import check_database, database_checks, url_secrets
@@ -22,7 +23,9 @@ class FakeProbe:
         pending: list[str] | None = None,
         pending_error: BaseException | None = None,
         ping_delay: float = 0,
+        running: int = 0,
     ) -> None:
+        self.running = running
         self.ping_error = ping_error
         self.pending = pending or []
         self.pending_error = pending_error
@@ -39,6 +42,9 @@ class FakeProbe:
         if self.pending_error is not None:
             raise self.pending_error
         return self.pending
+
+    async def runs_in_flight(self) -> int:
+        return self.running
 
     async def aclose(self) -> None:
         self.closed = True
@@ -91,7 +97,19 @@ def test_pending_migrations_are_a_warning() -> None:
 
 def test_current_migrations_pass() -> None:
     checks = check_database(URL, open_db=lambda url: FakeProbe())
-    assert [(check.name, check.ok) for check in checks] == [("database connects", True), ("migrations current", True)]
+    assert [(check.name, check.ok) for check in checks] == [
+        ("database connects", True),
+        ("migrations current", True),
+        ("runs in flight", True),
+    ]
+
+
+def test_runs_in_flight_warn_without_blocking() -> None:
+    checks = check_database(URL, open_db=lambda url: FakeProbe(running=2))
+    flight = checks[-1]
+    assert (flight.name, flight.ok, flight.required) == ("runs in flight", False, False)
+    assert flight.detail.startswith("2 running;")
+    assert "FACTORY_EXECUTION" in flight.detail
 
 
 def test_migration_query_failure_is_redacted_warning() -> None:
@@ -141,3 +159,19 @@ def test_other_urls_pass_through_to_asyncpg() -> None:
     assert connect_options(internal) == (internal, None)
     external = "postgresql://u:p@host/factory?sslmode=require"
     assert connect_options(external) == (external, None)
+
+
+@pytest.mark.postgres
+async def test_the_real_probe_counts_running_runs(db: Db, database_url: str) -> None:
+    from scripts.database import _FactoryDbProbe
+
+    await db.query(
+        "insert into runs (run_id, trace_id, task, title, thread, state, started_at) "
+        "values ('trn-1', 't', 'triage', 'Triage', 'acme/repo#1', 'running', now()), "
+        "('trn-2', 't', 'triage', 'Triage', 'acme/repo#2', 'done', now())"
+    )
+    probe = _FactoryDbProbe(database_url)
+    try:
+        assert await probe.runs_in_flight() == 1
+    finally:
+        await probe.aclose()

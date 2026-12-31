@@ -11,6 +11,11 @@ MAX_COMMAND_SECONDS = 30 * 60
 KILL_GRACE_SECONDS = 5
 
 
+def sandbox_ref(sandbox: Sandbox) -> WorkspaceRef:
+    """The workspace ref for the sandbox the factory opened for a run, the same in every execution mode."""
+    return WorkspaceRef(provider="render", id=sandbox.id)
+
+
 def limited_command(
     command: WorkspaceCommand, *, shell: bool, env: Mapping[str, str] | None, timeout: float | None
 ) -> tuple[str, float]:
@@ -36,7 +41,7 @@ class SandboxWorkspace:
 
     def __init__(self, sandbox: Sandbox) -> None:
         self.sandbox = sandbox
-        self.ref = WorkspaceRef(provider="render", id=sandbox.id)
+        self.ref = sandbox_ref(sandbox)
 
     async def working_dir(self) -> str:
         return REPO_DIR

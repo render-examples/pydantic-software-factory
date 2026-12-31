@@ -8,7 +8,7 @@ from pydantic_ai.workspaces import WorkspaceBackend, WorkspaceRef
 
 from factory.agents.harness_sandbox import FactorySandbox
 from factory.agents.tools import AgentDeps
-from factory.agents.workspace import SandboxWorkspace
+from factory.agents.workspace import SandboxWorkspace, sandbox_ref
 from factory.execution import ExecutionSettings, execution_settings
 from factory.sandbox import Sandbox
 
@@ -41,7 +41,7 @@ class HarnessBackend:
         return (self.sandbox,)
 
     def workspace_for(self, sandbox: Sandbox) -> WorkspaceBackend | WorkspaceRef:
-        return WorkspaceRef(provider="render", id=sandbox.id)
+        return sandbox_ref(sandbox)
 
 
 def backend_for(settings: ExecutionSettings | None = None) -> SandboxBackend:

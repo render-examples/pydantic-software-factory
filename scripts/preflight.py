@@ -12,7 +12,7 @@ from typing import cast
 import yaml
 
 from factory.execution import ENV_VAR as EXECUTION_ENV
-from factory.execution import parse_execution
+from factory.execution import parse_execution, signing_key_problem
 from scripts.common import ROOT, Check, command_check, load_environment, print_checks, require_values
 from scripts.database import database_checks
 
@@ -170,6 +170,8 @@ def execution_check(environment: dict[str, str]) -> Check:
         settings = parse_execution(environment.get(EXECUTION_ENV))
     except ValueError as error:
         return Check("execution mode", False, str(error))
+    if settings.agent_runtime == "workflows" and (problem := signing_key_problem(environment)):
+        return Check("execution mode", False, problem)
     return Check("execution mode", True, f"{settings.execution}: {settings.consequence}")
 
 

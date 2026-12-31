@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import cast
+from typing import Any, cast
+
+from render import Retry, Workflows
+from render.workflows import TaskDefinition
 
 from factory.github import Actor, GitHubClient, GitHubError, IssueComment, Permission
 from factory.runs import RunNotFoundError
@@ -93,3 +96,46 @@ class FakeRuns:
         if self.fail_terminate:
             raise RuntimeError("terminate failed")
         self.terminated.append(sandbox_id)
+
+
+@dataclass(frozen=True)
+class RegisteredTask:
+    definition: TaskDefinition[..., Any]
+    retry: Retry | None
+    timeout_seconds: int | None
+
+
+class RecordingWorkflows(Workflows):
+    """A Workflows app that records each task registered through its public `task` decorator.
+
+    The SDK has no public registry listing, and both the factory's entry tasks and the tasks `RenderWorkflows`
+    generates register through `Workflows.task`, so recording there sees every one.
+    """
+
+    def __init__(
+        self, *, default_retry: Retry | None = None, default_timeout: int | None = None, default_plan: str | None = None
+    ) -> None:
+        super().__init__(default_retry=default_retry, default_timeout=default_timeout, default_plan=default_plan)
+        self.default_retry = default_retry
+        self.default_timeout = default_timeout
+        self.registered: dict[str, RegisteredTask] = {}
+
+    def task(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self,
+        func: Callable[..., Any] | None = None,
+        *,
+        name: str | None = None,
+        retry: Retry | None = None,
+        timeout_seconds: int | None = None,
+        plan: str | None = None,
+    ) -> Any:
+        register = super().task(name=name, retry=retry, timeout_seconds=timeout_seconds, plan=plan)
+
+        def record(function: Callable[..., Any]) -> TaskDefinition[..., Any]:
+            definition = register(function)
+            self.registered[definition.name] = RegisteredTask(
+                definition, retry or self.default_retry, timeout_seconds or self.default_timeout
+            )
+            return definition
+
+        return record if func is None else record(func)
