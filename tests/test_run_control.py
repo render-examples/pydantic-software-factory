@@ -5,7 +5,7 @@ from typing import Any, cast
 
 import pytest
 from render.client.errors import ClientError
-from render.experimental.sandbox.errors import SandboxNotFoundError
+from render.sandbox.errors import SandboxNotFoundError
 from render.workflows.context import TaskRunMetadata
 
 from factory.runs import RunNotFoundError, task_identity

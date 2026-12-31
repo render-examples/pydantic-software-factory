@@ -5,7 +5,7 @@ from pydantic_ai import UsageLimits
 from pydantic_ai.exceptions import RunTimedOut, UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.models import Model
 from pydantic_ai_harness import SpendLimits
-from pydantic_ai_harness.spend import SpendLimitExceeded
+from pydantic_ai_harness.spend_limits import SpendLimitExceeded
 
 from factory.agents.definition import AgentDefinition
 from factory.agents.errors import AgentError

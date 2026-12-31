@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from typing import cast
 
 import logfire
-from render.experimental.sandbox.errors import SnapshotNotFoundError, SnapshotNotReadyError
-from render.experimental.sandbox.types import NetworkPolicy
+from render.sandbox.errors import SnapshotNotFoundError, SnapshotNotReadyError
+from render.sandbox.types import NetworkPolicy
 
 from factory.config import RepoContext, get_config
 from factory.identifiers import is_safe_branch

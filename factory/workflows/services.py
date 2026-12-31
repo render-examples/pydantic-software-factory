@@ -37,7 +37,7 @@ def _production_services() -> WorkflowServices:
     from typing import Any, cast
 
     from pydantic import BaseModel
-    from pydantic_ai_harness.spend import PostgresSpendStore
+    from pydantic_ai_harness.spend_limits import PostgresSpendStore
 
     from factory.agents import AgentDefinition, run_agent
     from factory.agents.registry import IMPLEMENTER, PR_REVIEWER, SPEC_WRITER, TRIAGE

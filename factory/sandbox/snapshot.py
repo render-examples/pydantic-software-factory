@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Final, cast
 from urllib.parse import quote
 
-from render.experimental.sandbox.errors import SnapshotNotFoundError
+from render.sandbox.errors import SnapshotNotFoundError
 
 from factory.config import RepoContext
 from factory.github.auth import github_token

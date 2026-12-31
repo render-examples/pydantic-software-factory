@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from render.experimental.sandbox.types import EgressRule, NetworkPolicy
+from render.sandbox.types import EgressRule, NetworkPolicy
 
 from factory.config import RepoContext
 from factory.config_model import assert_egress_hosts

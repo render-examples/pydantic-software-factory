@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 from pydantic_ai import FunctionToolset, RunContext
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import AbstractCapability, CompactionThreshold
 from pydantic_ai_harness import ClearToolResults, DetectLoops, Shell
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 
@@ -32,6 +32,7 @@ READ_ONLY_COMMANDS = (
 SHELL_TIMEOUT_SECONDS = 30
 SHELL_OUTPUT_CHARS = 30_000
 TOOL_RETRIES = 3
+COMPACT_AFTER_TOKENS = 120_000
 
 
 @dataclass(frozen=True)
@@ -141,7 +142,8 @@ def capabilities(*, writes: bool) -> list[AbstractCapability[AgentDeps]]:
         )
     return [
         shell,
-        ClearToolResults[AgentDeps](max_tokens=120_000, keep_pairs=6, min_clear_tokens=20_000),
+        CompactionThreshold(tokens=COMPACT_AFTER_TOKENS),
+        ClearToolResults[AgentDeps](keep_pairs=6, min_clear_tokens=20_000),
         DetectLoops[AgentDeps](),
         RepairToolArguments[AgentDeps](),
     ]
