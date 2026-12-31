@@ -1,9 +1,9 @@
 """Admission checks for model requests that run as chained Render Workflows tasks.
 
-A `<agent>__model.request` task can be started directly by anyone whose Render API key can trigger task runs. The
-harness rebuilds the model in that task and wraps it with each capability's `get_wrapper_model`, so this wrapper is
-the last code that runs before the provider is called. It refuses a request whose run carries no valid sandbox grant
-and one whose spend budgets are already exhausted.
+The `<agent>__model.*` tasks (`request`, `request_stream`, `count_tokens`, `compact_messages`) can be started directly
+by anyone whose Render API key can trigger task runs. The harness rebuilds the model in each of them, and this guard
+wraps it, so it is the last code that runs before the provider is called. It refuses a call whose run carries no valid
+sandbox grant for the agent and one whose spend budgets are already exhausted.
 
 What it does not do: accrue the cost of a request that bypassed the parent agent run. `SpendLimits` accrues in the
 parent, after the chained request returns; a request started directly (with a grant read from task state before it
@@ -19,12 +19,20 @@ from typing import Any
 
 import logfire
 from pydantic_ai import RunContext
-from pydantic_ai._run_context import get_current_run_context
+from pydantic_ai._run_context import get_current_run_context, in_durable_unit
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelMessage, ModelResponse
-from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
+from pydantic_ai.models import (
+    Model,
+    ModelRequestContext,
+    ModelRequestParameters,
+    ModelResolutionContext,
+    StreamedResponse,
+    infer_model,
+)
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RequestUsage
 from pydantic_ai_harness import SpendLimits
 from pydantic_ai_harness.spend_limits import SpendLimitExceeded
 
@@ -43,7 +51,21 @@ class RequestGuard(AbstractCapability[AgentDeps]):
     spend: SpendLimits[AgentDeps] | None = None
 
     def get_wrapper_model(self, model: Model) -> Model | None:
-        return GuardedModel(model, self)
+        return None if _is_guarded(model) else GuardedModel(model, self)
+
+    async def resolve_model_id(self, ctx: ModelResolutionContext[AgentDeps], *, model_id: str) -> Model | None:
+        # A chained model task rebuilds the agent's model from its model string here. `request`, `request_stream`
+        # and `count_tokens` then wrap it with `get_wrapper_model`, but `compact_messages` doesn't, so the guard
+        # claims the string and wraps the model itself. `in_durable_unit` is a second private Pydantic AI function
+        # (the durable unit scope sets it around each chained operation); outside one, this defers to the default
+        # resolution, as the entry task's model only forwards calls to chained tasks.
+        if not in_durable_unit():
+            return None
+        return GuardedModel(infer_model(model_id), self)
+
+    def wrap(self, model: Model | str | None) -> Model | str | None:
+        """Guard a `Model` instance an agent is built with; model strings are guarded in `resolve_model_id`."""
+        return GuardedModel(model, self) if isinstance(model, Model) and not _is_guarded(model) else model
 
     async def admit(self, ctx: RunContext[Any] | None) -> RunContext[AgentDeps]:
         if ctx is None or not isinstance(ctx.deps, AgentDeps):
@@ -88,6 +110,32 @@ class GuardedModel(WrapperModel):
                 messages, model_settings, model_request_parameters, run_context
             ) as response:
                 yield response
+
+    async def count_tokens(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> RequestUsage:
+        ctx = await self._guard.admit(get_current_run_context())
+        with _baggage(ctx):
+            return await super().count_tokens(messages, model_settings, model_request_parameters)
+
+    async def compact_messages(
+        self, request_context: ModelRequestContext, *, instructions: str | None = None
+    ) -> ModelResponse:
+        ctx = await self._guard.admit(get_current_run_context())
+        with _baggage(ctx):
+            return await super().compact_messages(request_context, instructions=instructions)
+
+
+def _is_guarded(model: Model) -> bool:
+    while True:
+        if isinstance(model, GuardedModel):
+            return True
+        if not isinstance(model, WrapperModel):
+            return False
+        model = model.wrapped
 
 
 def _baggage(ctx: RunContext[AgentDeps]) -> AbstractContextManager[None]:

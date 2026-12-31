@@ -79,6 +79,7 @@ class RenderWorkflowsAgents:
                 tool_options=TOOL_OPTIONS,
                 capability_options=CAPABILITY_OPTIONS,
             )
+            guard = RequestGuard(signer=signer, agent_id=definition.id, spend=limits)
             extra = (
                 (
                     sandbox(signer, definition.id)
@@ -86,10 +87,10 @@ class RenderWorkflowsAgents:
                     else FactorySandbox(signer=signer, agent_id=definition.id)
                 ),
                 *((limits,) if limits is not None else ()),
-                RequestGuard(signer=signer, agent_id=definition.id, spend=limits),
+                guard,
                 workflows,
             )
-            model = (models or {}).get(definition.id)
+            model = guard.wrap((models or {}).get(definition.id))
             self.agents[definition.id] = definition.build(model=model, extra=extra)
             self.workflows[definition.id] = workflows
 

@@ -96,8 +96,9 @@ a workflow or a task (see [Render API keys](configuration.md#render-api-keys)). 
   replayed into `implementer__function_toolset__shell.call_tool`), fails as an invalid request before it runs.
   `FactorySandbox` checks the grant against the agent and the sandbox ref at attach, and `RunnerWorkspace` again before
   every command, which every file operation is built from (constant-time compare, expiry), failing closed.
-- **Model requests.** A guard wraps the model inside `<agent>__model.request`: without a valid grant for that agent, or
-  with a spend budget already exhausted, the provider is never called.
+- **Model calls.** A guard wraps the model inside every `<agent>__model.*` task (`request`, `request_stream`,
+  `count_tokens`, `compact_messages`): without a valid grant for that agent, or with a spend budget already exhausted,
+  the provider is never called.
 - **Least-privilege gateway key.** Give the gateway its own key (`RENDER_GATEWAY_API_KEY` in `.env`) with only "Run
   workflow tasks", so it can't read task-run inputs, which is where grants live. `doctor --remote` checks this.
 

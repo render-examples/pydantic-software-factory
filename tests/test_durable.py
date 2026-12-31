@@ -288,6 +288,38 @@ async def test_a_replayed_model_request_is_refused_once_a_budget_is_spent(harnes
     assert len(harness.model_calls) == models
 
 
+def _compaction(request: list[Any], model_id: str | None) -> list[Any]:
+    """`<agent>__model.compact_messages` arguments built from a recorded model request's, as a direct start could."""
+    [envelope] = copy.deepcopy(request)
+    payload = {key: value for key, value in envelope["payload"].items() if key != "attempt"}
+    payload.update(streaming=False, instructions=None, model_id=model_id)
+    return [{**envelope, "operation": "implementer__model.compact_messages", "payload": payload}]
+
+
+@pytest.mark.parametrize("model_id", [None, "test"])
+@pytest.mark.parametrize("suffix", ["__model.count_tokens", "__model.compact_messages"])
+async def test_a_replayed_token_count_or_compaction_is_refused_once_a_budget_is_spent(
+    harness: Harness, suffix: str, model_id: str | None
+) -> None:
+    await harness.run(IMPLEMENTER, "implement")
+    from pydantic_ai_harness.spend_limits import SpendEntry
+
+    [accrued, *_] = harness.chained("__capability__spend_limits.accrue")
+    entry = accrued[0]["payload"]["arguments"]["entries"][0]
+    await harness.store.add_many([SpendEntry(key=entry["key"], usd=Decimal(10_000), tokens=0)])
+    if suffix == "__model.compact_messages":
+        args = _compaction(harness.chained("__model.request")[0], model_id)
+    else:
+        args = _replayable(harness, suffix)
+        # A model string makes the chained task rebuild the model instead of using the registered instance.
+        args[0]["payload"]["model_id"] = model_id
+    models = len(harness.model_calls)
+    outcome = await registered(harness.app, f"implementer{suffix}")(harness.root, *args)
+    assert outcome["status"] == "error"
+    assert "exhausted" in json.dumps(outcome)
+    assert len(harness.model_calls) == models
+
+
 async def test_the_sandbox_workspace_rechecks_the_grant_before_every_operation(harness: Harness) -> None:
     await harness.run(IMPLEMENTER, "implement")
     sandbox = harness.sandboxes[-1]
