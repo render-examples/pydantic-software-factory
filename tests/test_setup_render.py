@@ -204,3 +204,28 @@ def test_env_groups_copy_workflow_only_settings_to_the_workflows_group_only(tmp_
     assert main(["--env-groups", "--env-file", env, "--apply"], api=api) == 0
     assert api.writes == [("evg-workflows", "FACTORY_EXECUTION", "harness-sandbox")]
     assert not set(WORKFLOWS_ONLY_KEYS) & set(GROUP_KEYS["py-factory-gateway"])
+
+
+def test_env_group_keys_explains_a_key_that_cannot_read_variable_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
+    from render.public_api.api.environment_groups import retrieve_env_group
+    from render.public_api.models import EnvGroup, EnvVar
+
+    from scripts.setup_render import GeneratedRenderApi
+
+    now = datetime.now(UTC)
+    group = EnvGroup(
+        id="evg-1", name="py-factory-workflows", owner_id="tea-1", created_at=now, updated_at=now, service_links=[]
+    )
+
+    def retrieve(*_args: object, **_kwargs: object) -> EnvGroup:
+        return group
+
+    monkeypatch.setattr(retrieve_env_group, "sync", retrieve)
+    api = GeneratedRenderApi("rnd_test", "tea-1")
+    with pytest.raises(RuntimeError, match="can't read them"):
+        api.env_group_keys("evg-1")
+
+    group.env_vars = [EnvVar(key="DATABASE_URL", value="x")]
+    assert api.env_group_keys("evg-1") == {"DATABASE_URL"}
