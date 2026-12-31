@@ -13,8 +13,11 @@ team needs.
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/render-examples/pydantic-software-factory)
 
 > [!IMPORTANT]
-> The button only creates the Blueprint's paid resources, and the Blueprint expects groups it doesn't create. Read
-> [Deploy](#deploy) before you click it.
+> Follow the [Setup runbook](docs/runbooks/setup.md) before you apply the
+> Blueprint. It configures your fork and creates the environment groups the
+> Blueprint expects. The Blueprint creates a paid Postgres database, and after
+> applying it you link the database to Workflows
+> (`uv run setup-render --link-database --apply`) and redeploy `py-factory-workflows`.
 
 ## How it works
 
@@ -78,11 +81,11 @@ Only people with `minimum_permission` on the repository (`write` by default) can
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/render-examples/pydantic-software-factory)
 
 > [!IMPORTANT]
-> The button only creates the Blueprint's resources, which are paid: a Starter web service and a Basic-256mb Postgres
-> database. As linked, it deploys this repository; to deploy your fork, open
-> `https://render.com/deploy?repo=https://github.com/YOU/pydantic-software-factory` instead. Follow the
-> [setup runbook](docs/runbooks/setup.md) before you apply the Blueprint: it configures your fork, creates the sandbox
-> and environment groups the Blueprint expects, and lists the steps after applying it.
+> Follow the [Setup runbook](docs/runbooks/setup.md) before you apply the
+> Blueprint. It configures your fork and creates the environment groups the
+> Blueprint expects. The Blueprint creates a paid Postgres database, and after
+> applying it you link the database to Workflows
+> (`uv run setup-render --link-database --apply`) and redeploy `py-factory-workflows`.
 
 You need a fork of this repository, a Render workspace with Sandboxes access, a Render API key, a model API key with a provider-side spend limit, admin access to each target repository, Python 3.11+, and [uv](https://docs.astral.sh/uv/).
 
