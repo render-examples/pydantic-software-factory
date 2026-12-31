@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -7,19 +8,25 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Literal, get_args, get_origin
+from typing import Any, Literal, cast, get_args, get_origin
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.anthropic import AnthropicModelName
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
+from pydantic_ai.workspaces import CommandResult, Workspace, WorkspaceCommand, WorkspaceRef
+from pydantic_ai_harness.render_sandbox import RenderSandboxBackend
+from render.sandbox.types import SandboxExecEvent, SandboxExecExit, SandboxExecOutput
 
+from factory.agents.backends import HarnessBackend, LegacyBackend, SandboxBackend
 from factory.agents.errors import AgentError
-from factory.agents.files import FILEOPS, FileOpRefused, SandboxFiles
+from factory.agents.files import FILEOPS, INLINE_ARGV_BYTES, FileOpRefused, SandboxFiles
+from factory.agents.harness_sandbox import AS_RUNNER as HARNESS_AS_RUNNER
+from factory.agents.harness_sandbox import FactorySandbox, RunnerWorkspace
 from factory.agents.registry import AGENTS, IMPLEMENTER, PR_REVIEWER, SPEC_WRITER, TRIAGE
 from factory.agents.run import run_agent
 from factory.agents.tools import COMPACT_AFTER_TOKENS
@@ -31,6 +38,7 @@ from factory.agents.workspace import (
 )
 from factory.events import EventIds
 from factory.sandbox import APP_DIR, REPO_DIR, RUN_AS, SANDBOX_PYTHON, SCRATCH_DIR, ExecResult, shq
+from factory.sandbox.client import MAX_COMMAND_BYTES, RenderSandbox, SandboxApi, SandboxClient
 
 ROOT = Path(__file__).resolve().parents[1]
 EVENT_IDS = EventIds("trace-1", "run-1", "acme/repo", "issue#1")
@@ -94,6 +102,53 @@ class LocalSandbox:
 
     async def close(self) -> None:
         return None
+
+
+class LocalRenderBackend(RenderSandboxBackend):
+    """The harness's Render backend with its Render calls replaced by a local exec of the argv it is given."""
+
+    def __init__(self, local: LocalSandbox, ref: WorkspaceRef) -> None:
+        super().__init__(ref=ref, allow_internet_access=False, working_dir=REPO_DIR)
+        self.local = local
+        self.launches: list[tuple[list[str], float | None]] = []
+
+    async def working_dir(self) -> str:
+        return REPO_DIR
+
+    async def run(
+        self,
+        command: WorkspaceCommand,
+        *,
+        shell: bool = False,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> CommandResult:
+        assert isinstance(command, list)
+        assert (shell, env) == (False, None)
+        self.launches.append((command, timeout))
+        assert command[:4] == ["bash", HARNESS_AS_RUNNER, "bash", "-c"]
+        result = await self.local.exec(command[4], timeout_seconds=timeout, as_runner=True)
+        return CommandResult(exit_code=result.exit_code, stdout=result.stdout, stderr=result.stderr)
+
+
+class LocalFactorySandbox(FactorySandbox):
+    def __init__(self, local: LocalSandbox) -> None:
+        super().__init__()
+        self.local = local
+        self.attached: list[LocalRenderBackend] = []
+
+    def backend(self, ref: WorkspaceRef) -> RenderSandboxBackend:
+        assert ref == WorkspaceRef(provider="render", id=self.local.id)
+        backend = LocalRenderBackend(self.local, ref)
+        self.attached.append(backend)
+        return backend
+
+
+BACKENDS = ("legacy", "harness")
+
+
+def make_backend(kind: str, sandbox: LocalSandbox) -> SandboxBackend:
+    return LegacyBackend() if kind == "legacy" else HarnessBackend(LocalFactorySandbox(sandbox))
 
 
 Step = Callable[[list[ModelMessage], AgentInfo], ModelResponse]
@@ -178,13 +233,17 @@ def compaction_run(reported_tokens: int) -> tuple[FunctionModel, list[list[str]]
 
 
 @pytest.mark.parametrize(("reported_tokens", "cleared"), [(COMPACT_AFTER_TOKENS + 5_000, 4), (50_000, 0)])
+@pytest.mark.parametrize("kind", BACKENDS)
 async def test_old_tool_results_are_cleared_once_the_history_passes_the_compaction_threshold(
-    repo: Path, reported_tokens: int, cleared: int
+    kind: str, repo: Path, reported_tokens: int, cleared: int
 ) -> None:
     submits(IMPLEMENTATION)
     (repo / "big.txt").write_text("x" * 40_000)
     model, sent = compaction_run(reported_tokens)
-    await run_agent(IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=model)
+    sandbox = LocalSandbox(repo)
+    await run_agent(
+        IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=sandbox, backend=make_backend(kind, sandbox), model=model
+    )
 
     final = sent[-1]
     assert len(final) == 10
@@ -207,7 +266,8 @@ def test_only_the_implementer_writes() -> None:
         (IMPLEMENTER, {"read_file", "list_files", "grep", "run_command", "edit_file", "write_file"}),
     ],
 )
-async def test_each_agent_gets_exactly_its_tools(agent: Any, tools: set[str], repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_each_agent_gets_exactly_its_tools(kind: str, agent: Any, tools: set[str], repo: Path) -> None:
     offered: list[set[str]] = []
 
     def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -215,14 +275,31 @@ async def test_each_agent_gets_exactly_its_tools(agent: Any, tools: set[str], re
         raise RuntimeError("stop")
 
     with pytest.raises(RuntimeError, match="stop"):
-        await run_agent(agent, "go", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=FunctionModel(respond))
+        await run_agent(
+            agent,
+            "go",
+            event_ids=EVENT_IDS,
+            sandbox=(local := LocalSandbox(repo)),
+            backend=make_backend(kind, local),
+            model=FunctionModel(respond),
+        )
     assert offered == [tools]
 
 
-async def test_run_returns_validated_output_and_emits_usage(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_run_returns_validated_output_and_emits_usage(
+    kind: str, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     submits(TRIAGE_OUTPUT)
     model, _ = scripted()
-    result = await run_agent(TRIAGE, "triage this", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=model)
+    result = await run_agent(
+        TRIAGE,
+        "triage this",
+        event_ids=EVENT_IDS,
+        sandbox=(local := LocalSandbox(repo)),
+        backend=make_backend(kind, local),
+        model=model,
+    )
     assert result.model_dump(by_alias=True)["decision"] == "draft"
     event = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert {key: event[key] for key in ("event", "trace_id", "run_id", "repo", "subject", "agent_id", "requests")} == {
@@ -236,7 +313,8 @@ async def test_run_returns_validated_output_and_emits_usage(repo: Path, capsys: 
     }
 
 
-async def test_implementer_edits_files_inside_the_sandbox(repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_implementer_edits_files_inside_the_sandbox(kind: str, repo: Path) -> None:
     submits(IMPLEMENTATION)
     model, seen = scripted(
         ("read_file", {"path": "src/app.py"}),
@@ -245,7 +323,9 @@ async def test_implementer_edits_files_inside_the_sandbox(repo: Path) -> None:
         ("grep", {"pattern": "hi", "path": "src"}),
     )
     sandbox = LocalSandbox(repo)
-    await run_agent(IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=sandbox, model=model)
+    await run_agent(
+        IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=sandbox, backend=make_backend(kind, sandbox), model=model
+    )
 
     assert (repo / "src" / "app.py").read_text() == "def greet():\n    return 'hi'\n"
     assert (repo / "src" / "new" / "module.py").read_text() == "VALUE = 1\n"
@@ -259,7 +339,8 @@ async def test_implementer_edits_files_inside_the_sandbox(repo: Path) -> None:
     assert all(as_runner for _, _, as_runner in file_calls)
 
 
-async def test_a_refused_edit_is_reported_to_the_model_and_changes_nothing(repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_a_refused_edit_is_reported_to_the_model_and_changes_nothing(kind: str, repo: Path) -> None:
     submits(IMPLEMENTATION)
     model, seen = scripted(
         (
@@ -271,32 +352,55 @@ async def test_a_refused_edit_is_reported_to_the_model_and_changes_nothing(repo:
         ),
         ("write_file", {"path": "../escape.txt", "content": "x"}),
     )
-    await run_agent(IMPLEMENTER, "implement", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=model)
+    await run_agent(
+        IMPLEMENTER,
+        "implement",
+        event_ids=EVENT_IDS,
+        sandbox=(local := LocalSandbox(repo)),
+        backend=make_backend(kind, local),
+        model=model,
+    )
     assert seen[0] == "Error: edit 2: old_text was not found in src/app.py. No edits were applied."
     assert seen[1] == "Error: ../escape.txt is outside the repository"
     assert (repo / "src" / "app.py").read_text().startswith("def greet")
     assert not (repo.parent / "escape.txt").exists()
 
 
-async def test_read_only_agents_cannot_redirect_or_run_unlisted_commands(repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_read_only_agents_cannot_redirect_or_run_unlisted_commands(kind: str, repo: Path) -> None:
     submits(TRIAGE_OUTPUT)
     model, seen = scripted(
         ("run_command", {"command": "echo hi > src/written.txt"}),
         ("run_command", {"command": 'python3 -c \'open("src/written.txt", "w")\''}),
         ("run_command", {"command": "git --version"}),
     )
-    await run_agent(TRIAGE, "triage", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=model)
+    await run_agent(
+        TRIAGE,
+        "triage",
+        event_ids=EVENT_IDS,
+        sandbox=(local := LocalSandbox(repo)),
+        backend=make_backend(kind, local),
+        model=model,
+    )
     assert not (repo / "src" / "written.txt").exists()
     assert "git version" in seen[-1]
 
 
-async def test_turn_limit_maps_to_max_turns(repo: Path) -> None:
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_turn_limit_maps_to_max_turns(kind: str, repo: Path) -> None:
     def loop(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
         return ModelResponse(parts=[ToolCallPart("list_files", {"path": "src"})])
 
     limited = replace(TRIAGE, max_turns=2)
     with pytest.raises(AgentError) as raised:
-        await run_agent(limited, "go", event_ids=EVENT_IDS, sandbox=LocalSandbox(repo), model=FunctionModel(loop))
+        await run_agent(
+            limited,
+            "go",
+            event_ids=EVENT_IDS,
+            sandbox=(local := LocalSandbox(repo)),
+            backend=make_backend(kind, local),
+            model=FunctionModel(loop),
+        )
     assert raised.value.code == "max_turns"
 
 
@@ -331,31 +435,122 @@ async def test_a_command_that_runs_over_its_limit_reports_exit_124(repo: Path) -
     assert result.exit_code == 124
 
 
-async def test_large_requests_are_uploaded_instead_of_passed_as_an_argument(repo: Path) -> None:
+def file_workspace(kind: str, sandbox: LocalSandbox) -> Workspace:
+    ref = WorkspaceRef(provider="render", id=sandbox.id)
+    if kind == "legacy":
+        return Workspace(SandboxWorkspace(sandbox))
+    return Workspace(RunnerWorkspace(LocalRenderBackend(sandbox, ref)))
+
+
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_large_requests_are_staged_by_the_runner_in_chunks(kind: str, repo: Path) -> None:
     sandbox = LocalSandbox(repo)
-    files = SandboxFiles(sandbox, str(repo))
+    files = SandboxFiles(file_workspace(kind, sandbox), str(repo))
     content = "x = '''" + "q'" * 70_000 + "'''\n"
     result = await files.request("write", path="big.py", content=content)
     assert result["bytes"] == len(content)
     assert (repo / "big.py").read_text() == content
-    [staged] = sandbox.uploads
-    assert staged.endswith(".json")
-    command, _, as_runner = sandbox.calls[-1]
-    assert not as_runner
-    assert command.startswith("chown ")
-    assert "--request-file" in command
-    assert not Path(sandbox._local(staged)).exists()
+    assert sandbox.uploads == {}
+    assert all(as_runner for _, _, as_runner in sandbox.calls)
+    appends = [command for command, _, _ in sandbox.calls if "base64 -d" in command]
+    assert len(appends) >= 3
+    final = sandbox.calls[-1][0]
+    assert "--request-file" in final
+    staged = re.search(r"(/[^' ]*fileops-[0-9a-f]+\.json)", final)
+    assert staged is not None
+    assert not Path(sandbox._local(staged.group(1))).exists()
 
 
-async def test_small_requests_travel_inline(repo: Path) -> None:
+async def test_a_backend_that_refuses_a_long_argument_falls_back_to_staging(repo: Path) -> None:
     sandbox = LocalSandbox(repo)
-    await SandboxFiles(sandbox, str(repo)).request("read", path="src/app.py")
+    harness = LocalRenderBackend(sandbox, WorkspaceRef(provider="render", id=sandbox.id))
+    original = harness.run
+    refused: list[int] = []
+
+    async def launch(argv: list[str], *, timeout: float | None = None) -> CommandResult:  # noqa: ASYNC109
+        if len(argv[4]) > 52 * 1024:
+            refused.append(len(argv[4]))
+            raise ValueError("Command and environment exceed the remote exec argument limit")
+        return await original(argv, timeout=timeout)
+
+    harness.run = launch  # type: ignore[method-assign]
+    content = "y" * 58_000
+    assert len(content) < INLINE_ARGV_BYTES
+    await SandboxFiles(Workspace(RunnerWorkspace(harness)), str(repo)).request("write", path="mid.txt", content=content)
+    assert refused
+    assert (repo / "mid.txt").read_text() == content
+    assert "--request-file" in sandbox.calls[-1][0]
+
+
+async def test_a_cancelled_staging_does_not_wait_on_a_cleanup_command() -> None:
+    commands: list[list[str]] = []
+    started = asyncio.Event()
+
+    class HangingWorkspace:
+        async def run(self, command: list[str], *, timeout: float | None = None) -> CommandResult:  # noqa: ASYNC109
+            commands.append(command)
+            if command[0] == "bash":
+                started.set()
+                await asyncio.Event().wait()
+            return CommandResult(exit_code=0, stdout="", stderr="")
+
+    files = SandboxFiles(cast(Workspace, HangingWorkspace()), "/repo")
+    task = asyncio.create_task(files.request("write", path="big.txt", content="z" * (INLINE_ARGV_BYTES + 1)))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [command[0] for command in commands] == ["bash"]
+
+
+class ArgLimitedApi:
+    """Render's exec API reduced to what matters here: it runs the command as one argument, which Linux refuses past
+    128 KiB (MAX_ARG_STRLEN), and otherwise runs it on the local sandbox."""
+
+    def __init__(self, local: LocalSandbox) -> None:
+        self.local = local
+        self.sizes: list[int] = []
+
+    def exec(self, sandbox_id: str, command: str) -> AsyncIterator[SandboxExecEvent]:
+        self.sizes.append(len(command.encode()))
+
+        async def stream() -> AsyncIterator[SandboxExecEvent]:
+            if len(command.encode()) > 128 * 1024:
+                yield SandboxExecOutput("stderr", "bash: Argument list too long")
+                yield SandboxExecExit(126)
+                return
+            result = await self.local.exec(command)
+            yield SandboxExecOutput("stdout", result.stdout)
+            yield SandboxExecOutput("stderr", result.stderr)
+            yield SandboxExecExit(result.exit_code)
+
+        return stream()
+
+
+async def test_a_quoted_legacy_command_over_the_argument_limit_is_staged(repo: Path) -> None:
+    api = ArgLimitedApi(LocalSandbox(repo))
+    sandbox = RenderSandbox(LocalSandbox.id, SandboxClient(cast(SandboxApi, api)))
+    # Quotes grow ~40x through the legacy path's three layers of shell quoting, so this ~43 KB argv is ~300 KB once
+    # RenderSandbox has wrapped it.
+    content = "print('hello', 'world')\n" * 1_700
+    assert len(json.dumps([SANDBOX_PYTHON, "-I", FILEOPS, content])) < INLINE_ARGV_BYTES
+    await SandboxFiles(Workspace(SandboxWorkspace(sandbox)), str(repo)).request("write", path="big.py", content=content)
+    assert (repo / "big.py").read_text() == content
+    assert max(api.sizes) <= MAX_COMMAND_BYTES
+
+
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_small_requests_travel_inline(kind: str, repo: Path) -> None:
+    sandbox = LocalSandbox(repo)
+    await SandboxFiles(file_workspace(kind, sandbox), str(repo)).request("read", path="src/app.py")
     assert sandbox.uploads == {}
     assert len(sandbox.calls) == 1
+    assert sandbox.calls[0][2]
 
 
-async def test_refusals_and_failures_are_distinguished(repo: Path) -> None:
-    files = SandboxFiles(LocalSandbox(repo), str(repo))
+@pytest.mark.parametrize("kind", BACKENDS)
+async def test_refusals_and_failures_are_distinguished(kind: str, repo: Path) -> None:
+    files = SandboxFiles(file_workspace(kind, LocalSandbox(repo)), str(repo))
     with pytest.raises(FileOpRefused, match="does not exist"):
         await files.request("read", path="missing.py")
     with pytest.raises(RuntimeError, match="malformed request"):

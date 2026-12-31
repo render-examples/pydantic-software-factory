@@ -27,6 +27,7 @@ from render.sandbox.types import (
 from factory.config import RepoContext
 from factory.config_model import RepoConfig
 from factory.sandbox.client import (
+    MAX_COMMAND_BYTES,
     RenderSandbox,
     SandboxApi,
     SandboxClient,
@@ -184,6 +185,22 @@ async def test_call_retries_only_429_and_503_with_capped_backoff() -> None:
 
     with pytest.raises(ServerError):
         await client.call(permanent)
+
+
+@pytest.mark.asyncio
+async def test_exec_refuses_a_command_over_the_argument_limit_before_calling_render() -> None:
+    api = FakeApi()
+    api.events = [SandboxExecExit(0)]
+    client = SandboxClient(cast(SandboxApi, api))
+    sandbox = RenderSandbox("sbx-fake", client)
+
+    assert (await client.exec("sbx-fake", "x" * MAX_COMMAND_BYTES)).exit_code == 0
+    with pytest.raises(ValueError, match="argument limit"):
+        await client.exec("sbx-fake", "x" * (MAX_COMMAND_BYTES + 1))
+    # The detached wrapper goes through the same check.
+    with pytest.raises(ValueError, match="argument limit"):
+        await sandbox.exec("x" * MAX_COMMAND_BYTES, timeout_seconds=60)
+    assert len(api.commands) == 1
 
 
 @pytest.mark.asyncio

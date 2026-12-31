@@ -14,7 +14,13 @@ from scripts.common import Check, load_environment, normalize_gateway_url, print
 from scripts.database import database_checks
 from scripts.preflight import local_checks
 from scripts.setup_github import validate_or_apply
-from scripts.setup_render import GATEWAY_GROUP, WORKFLOWS_GROUP, GeneratedRenderApi, RenderEnvApi
+from scripts.setup_render import (
+    GATEWAY_GROUP,
+    WORKFLOWS_GROUP,
+    WORKFLOWS_ONLY_KEYS,
+    GeneratedRenderApi,
+    RenderEnvApi,
+)
 
 LINK_DATABASE_HINT = (
     f"run `uv run setup-render --link-database --apply`, then redeploy {WORKFLOWS_GROUP} "
@@ -79,6 +85,20 @@ def _workflows_database_check(environment: dict[str, str], api: RenderEnvApi | N
     return Check(name, True, f"set in env group {WORKFLOWS_GROUP}")
 
 
+def _workflows_only_keys_check(environment: dict[str, str], api: RenderEnvApi | None = None) -> Check:
+    name = "workflow-only settings"
+    try:
+        api = api or GeneratedRenderApi(environment["RENDER_API_KEY"], environment["RENDER_WORKSPACE_ID"])
+        group_id = api.env_group_id(GATEWAY_GROUP)
+        leaked = sorted(set(WORKFLOWS_ONLY_KEYS) & api.env_group_keys(group_id)) if group_id else []
+    except Exception as error:
+        return Check(name, False, str(error))
+    if leaked:
+        names = ", ".join(leaked)
+        return Check(name, False, f"remove {names} from env group {GATEWAY_GROUP}; only Workflows reads them")
+    return Check(name, True, f"none in env group {GATEWAY_GROUP}")
+
+
 def _logfire_checks(environment: dict[str, str], api: RenderEnvApi | None = None) -> list[Check]:
     try:
         if api is None:
@@ -99,6 +119,7 @@ async def _remote_checks(args: argparse.Namespace, environment: dict[str, str]) 
         _render_group_check(environment),
         _workflows_database_check(environment),
         *_logfire_checks(environment),
+        _workflows_only_keys_check(environment),
     ]
     if args.gateway_url:
         try:

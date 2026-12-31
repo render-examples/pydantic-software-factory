@@ -9,6 +9,7 @@ from pydantic_ai_harness import ClearToolResults, DetectLoops, Shell
 from pydantic_ai_harness.repair_tool_arguments import RepairToolArguments
 
 from factory.agents.files import FileOpRefused, SandboxFiles
+from factory.sandbox import REPO_DIR
 
 READ_ONLY_COMMANDS = (
     "git",
@@ -37,8 +38,13 @@ COMPACT_AFTER_TOKENS = 120_000
 
 @dataclass(frozen=True)
 class AgentDeps:
-    files: SandboxFiles
+    """JSON-serializable run dependencies: tools reach the sandbox through `ctx.workspace`, never through deps."""
+
     repo: str
+
+
+def _files(ctx: RunContext[AgentDeps]) -> SandboxFiles:
+    return SandboxFiles(ctx.workspace, REPO_DIR)
 
 
 class TextEdit(BaseModel):
@@ -49,7 +55,7 @@ class TextEdit(BaseModel):
 async def read_file(ctx: RunContext[AgentDeps], path: str, offset: int = 1, limit: int = 2000) -> str:
     """Read a text file with line numbers. `offset` is the first line (1-based); `limit` caps the lines shown."""
     try:
-        result = await ctx.deps.files.request("read", path=path, offset=offset, limit=limit)
+        result = await _files(ctx).request("read", path=path, offset=offset, limit=limit)
     except FileOpRefused as error:
         return f"Error: {error}"
     if result.get("binary"):
@@ -66,7 +72,7 @@ async def read_file(ctx: RunContext[AgentDeps], path: str, offset: int = 1, limi
 async def list_files(ctx: RunContext[AgentDeps], path: str = ".", glob: str = "") -> str:
     """List files under a directory, recursively, honoring .gitignore. `glob` filters names, such as `*.py`."""
     try:
-        result = await ctx.deps.files.request("list", path=path, glob=glob)
+        result = await _files(ctx).request("list", path=path, glob=glob)
     except FileOpRefused as error:
         return f"Error: {error}"
     files = [str(name) for name in result["files"]]
@@ -84,7 +90,7 @@ async def grep(
 ) -> str:
     """Search file contents with ripgrep, reporting `path:line:text`. `pattern` is a regex unless `literal`."""
     try:
-        result = await ctx.deps.files.request(
+        result = await _files(ctx).request(
             "grep", pattern=pattern, path=path, glob=glob, ignore_case=ignore_case, literal=literal, context=context
         )
     except FileOpRefused as error:
@@ -97,7 +103,7 @@ async def edit_file(ctx: RunContext[AgentDeps], path: str, edits: list[TextEdit]
     """Replace text in a file. Each `old_text` must occur exactly once when its edit applies; edits apply in order,
     and none apply unless all do."""
     try:
-        result = await ctx.deps.files.request("edit", path=path, edits=[edit.model_dump() for edit in edits])
+        result = await _files(ctx).request("edit", path=path, edits=[edit.model_dump() for edit in edits])
     except FileOpRefused as error:
         return f"Error: {error}"
     return f"Edited {result['path']} ({result['edits']} replacement{'s' if result['edits'] != 1 else ''})."
@@ -106,7 +112,7 @@ async def edit_file(ctx: RunContext[AgentDeps], path: str, edits: list[TextEdit]
 async def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
     """Create or overwrite a UTF-8 text file, creating missing directories."""
     try:
-        result = await ctx.deps.files.request("write", path=path, content=content)
+        result = await _files(ctx).request("write", path=path, content=content)
     except FileOpRefused as error:
         return f"Error: {error}"
     return f"{'Created' if result['created'] else 'Wrote'} {result['path']} ({result['bytes']} bytes)."

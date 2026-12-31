@@ -41,6 +41,9 @@ GitHub ──webhook──▶ Gateway ──task──▶ Workflows ──comman
 
 See [Architecture](docs/architecture.md) for state, agents, and tracing in depth.
 
+`FACTORY_EXECUTION` on the Workflows service selects how agents reach their sandbox; see
+[Execution modes](docs/execution-modes.md).
+
 ## How work arrives
 
 | Trigger | Apply to | Starts |

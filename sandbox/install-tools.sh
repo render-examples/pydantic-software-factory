@@ -55,6 +55,12 @@ export UV_PYTHON_PREFERENCE=only-managed
 "$uv" python install "$PYTHON_VERSION"
 "$uv" venv --clear --python "$PYTHON_VERSION" --python-preference only-managed "$root/venv"
 
+# The Pydantic AI Harness RenderSandbox backend (FACTORY_EXECUTION=harness-*) launches `python3` from the exec
+# user's PATH. Installed in every snapshot, so the scripts hash doesn't depend on the execution mode.
+if ! have python3; then
+	ln -sf "$("$root/venv/bin/python" -c 'import sys; print(sys._base_executable)')" /usr/local/bin/python3
+fi
+
 version=$("$root/venv/bin/python" -c 'import platform; print(platform.python_version())')
 case "$version" in 3.12.*) ;; *) log "expected Python 3.12, got $version"; exit 1 ;; esac
 log "git $(git --version | cut -d' ' -f3), rg $(rg --version | awk 'NR == 1 {print $2}'), uv $UV_VERSION, python $version"

@@ -4,6 +4,10 @@ from render import Retry, Workflows
 
 from factory import tracing
 from factory.config import get_config
+from factory.execution import execution_settings
+
+# Fail the worker at startup, before any task registers, when FACTORY_EXECUTION is invalid.
+EXECUTION = execution_settings()
 
 tracing.configure("py-factory-workflows")
 tracing.instrument_workflows(include_content=get_config().telemetry.include_content)

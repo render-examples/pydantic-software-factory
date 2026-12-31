@@ -7,14 +7,13 @@ from pydantic_ai.models import Model
 from pydantic_ai_harness import SpendLimits
 from pydantic_ai_harness.spend_limits import SpendLimitExceeded
 
+from factory.agents.backends import SandboxBackend, backend_for
 from factory.agents.definition import AgentDefinition
 from factory.agents.errors import AgentError
-from factory.agents.files import SandboxFiles
 from factory.agents.registry import get_agent
 from factory.agents.tools import AgentDeps
-from factory.agents.workspace import SandboxWorkspace
 from factory.events import EventIds, FactoryEvent, emit
-from factory.sandbox import REPO_DIR, Sandbox
+from factory.sandbox import Sandbox
 
 DEFAULT_TIMEOUT_SECONDS = 30 * 60
 
@@ -28,17 +27,19 @@ async def run_agent(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     model: Model | str | None = None,
     spend: SpendLimits[AgentDeps] | None = None,
+    backend: SandboxBackend | None = None,
 ) -> BaseModel:
     definition = get_agent(agent) if isinstance(agent, str) else agent
     if not message:
         raise ValueError("agent message must not be empty")
+    chosen = backend or backend_for()
     try:
-        result = await definition.build(model=model, extra=(spend,) if spend else ()).run(
+        result = await definition.build(model=model, extra=(*chosen.capabilities(), *((spend,) if spend else ()))).run(
             message,
-            deps=AgentDeps(SandboxFiles(sandbox, REPO_DIR), repo=event_ids.repo),
+            deps=AgentDeps(repo=event_ids.repo),
             usage_limits=UsageLimits(request_limit=definition.max_turns),
             timeout=timeout_seconds,
-            workspace=SandboxWorkspace(sandbox),
+            workspace=chosen.workspace_for(sandbox),
         )
         output = definition.output_type.model_validate(result.output.model_dump(mode="json", by_alias=True))
     except SpendLimitExceeded as error:

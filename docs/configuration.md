@@ -51,6 +51,8 @@ The gateway intentionally has no GitHub App private key and no model key.
 - `LOGFIRE_ENVIRONMENT`: optional Logfire environment name.
 - `DATABASE_URL`: written by `setup-render --link-database --apply`. See [Database](#database).
 - `GITHUB_API_URL`: optional GitHub Enterprise Server API base.
+- `FACTORY_EXECUTION`: optional; `legacy` (default) or `harness-sandbox`. See
+  [Execution modes](execution-modes.md). `setup-render --env-groups` copies it to this group only.
 
 The Blueprint also sets `RENDER_WORKFLOW_SLUG=py-factory-workflows` on the Workflow service, so a Workflow task can
 start another task as an independent root run.

@@ -16,6 +16,8 @@ for f in as-runner.sh fileops.py detach.sh lockfile-hash.sh build/git-credential
 	[ -f "$FACTORY_APP_DIR/$f" ] || fail "missing $FACTORY_APP_DIR/$f"
 done
 for tool in git rg timeout sha256sum; do PATH="$FACTORY_PATH" command -v "$tool" >/dev/null || fail "missing $tool"; done
+command -v python3 >/dev/null || fail "python3 is not on PATH (the harness sandbox backend runs it)"
+python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 8))' || fail "python3 on PATH is older than 3.8"
 python_version=$("$FACTORY_PYTHON" -c 'import platform; print(platform.python_version())') || fail "python does not run"
 case "$python_version" in 3.12.*) ;; *) fail "python $python_version is not 3.12" ;; esac
 

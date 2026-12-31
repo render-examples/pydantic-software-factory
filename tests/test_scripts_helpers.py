@@ -221,3 +221,30 @@ def test_doctor_reports_which_services_send_traces_without_requiring_it() -> Non
 
 def test_doctor_uses_one_event_loop_for_remote_checks() -> None:
     assert inspect.getsource(doctor.main).count("asyncio.run(") == 1
+
+
+def test_doctor_flags_workflow_only_settings_in_the_gateway_group() -> None:
+    from scripts.doctor import _workflows_only_keys_check
+
+    leaked = _workflows_only_keys_check({}, GroupKeys({"py-factory-gateway": {"FACTORY_EXECUTION"}}))
+    assert not leaked.ok
+    assert "remove FACTORY_EXECUTION from env group py-factory-gateway" in leaked.detail
+    clean = _workflows_only_keys_check({}, GroupKeys({"py-factory-gateway": {"RENDER_API_KEY"}}))
+    assert clean.ok
+
+
+@pytest.mark.parametrize(
+    ("value", "ok", "detail"),
+    [
+        (None, True, "legacy: "),
+        ("harness-sandbox", True, "harness-sandbox: "),
+        ("harness", False, "FACTORY_EXECUTION='harness' is not one of"),
+    ],
+)
+def test_preflight_validates_the_execution_mode(value: str | None, ok: bool, detail: str) -> None:
+    from scripts.preflight import local_checks
+
+    environment = {} if value is None else {"FACTORY_EXECUTION": value}
+    [check] = [check for check in local_checks(environment, database=False) if check.name == "execution mode"]
+    assert check.ok is ok
+    assert check.detail.startswith(detail)
