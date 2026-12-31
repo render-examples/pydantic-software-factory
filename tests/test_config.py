@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -9,6 +10,8 @@ from pydantic import ValidationError
 from factory.config import require_repo, resolve_repo
 from factory.config_model import FactoryConfig, RepoConfig, TelemetrySettings
 from tests.fixtures import REPO, TEST_CONFIG
+
+SELF_NAME = "pydantic-software-factory"
 
 
 def with_egress(egress: tuple[str, ...] | str) -> FactoryConfig:
@@ -43,6 +46,43 @@ def test_the_deployment_config_is_valid() -> None:
     import factory_config
 
     assert factory_config.CONFIG.repos
+
+
+def _make_check_commands() -> list[str]:
+    """The `uv run` commands of the targets `make check` depends on, in order."""
+    deps: dict[str, list[str]] = {}
+    commands: dict[str, list[str]] = {}
+    target = ""
+    for line in (Path(__file__).parents[1] / "Makefile").read_text(encoding="utf-8").splitlines():
+        if re.match(r"^[a-z]+:", line):
+            target, _, rest = line.partition(":")
+            deps[target] = rest.split()
+        elif line.startswith("\tuv run "):
+            commands.setdefault(target, []).append(line.strip().removeprefix("uv run "))
+    return [command for dep in deps["check"] for command in commands.get(dep, [])]
+
+
+def test_the_factory_serving_itself_verifies_like_make_check() -> None:
+    """An entry for this repository (the shipped one, or a fork's renamed copy) runs `make check`'s Python commands
+    from the venv its install creates. A fork that replaced the entry with its own repositories skips this."""
+    import factory_config
+
+    entries = {name: repo for name, repo in factory_config.CONFIG.repos.items() if name.endswith(f"/{SELF_NAME}")}
+    if not entries:
+        pytest.skip(f"no */{SELF_NAME} entry in factory_config.py")
+    for name, repo in entries.items():
+        assert repo.install is not None, name
+        venv = re.search(r"UV_PROJECT_ENVIRONMENT=(\S+)", repo.install)
+        assert venv is not None, name
+        assert "uv sync --frozen" in repo.install
+        prefix = f"{venv.group(1)}/bin/"
+        commands = [
+            command.removeprefix(prefix).removeprefix("python -m ").replace(f" --pythonpath {prefix}python", "")
+            for command in repo.verify
+        ]
+        assert all(command.startswith(prefix) for command in repo.verify), name
+        # shellcheck is the one `make check` step the sandbox snapshot can't run.
+        assert commands == _make_check_commands(), name
 
 
 def test_accepts_a_safe_multisegment_base_branch() -> None:
