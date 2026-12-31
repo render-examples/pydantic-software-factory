@@ -7,10 +7,10 @@ import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Literal, get_args, get_origin
+from typing import Any, Literal, cast, get_args, get_origin
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
@@ -19,6 +19,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 from pydantic_ai.workspaces import CommandResult, Workspace, WorkspaceCommand, WorkspaceRef
 from pydantic_ai_harness.render_sandbox import RenderSandboxBackend
+from render.sandbox.types import SandboxExecEvent, SandboxExecExit, SandboxExecOutput
 
 from factory.agents.backends import HarnessBackend, LegacyBackend, SandboxBackend
 from factory.agents.errors import AgentError
@@ -36,6 +37,7 @@ from factory.agents.workspace import (
 )
 from factory.events import EventIds
 from factory.sandbox import APP_DIR, REPO_DIR, RUN_AS, SANDBOX_PYTHON, SCRATCH_DIR, ExecResult, shq
+from factory.sandbox.client import MAX_COMMAND_BYTES, RenderSandbox, SandboxApi, SandboxClient
 
 ROOT = Path(__file__).resolve().parents[1]
 EVENT_IDS = EventIds("trace-1", "run-1", "acme/repo", "issue#1")
@@ -477,6 +479,42 @@ async def test_a_backend_that_refuses_a_long_argument_falls_back_to_staging(repo
     assert refused
     assert (repo / "mid.txt").read_text() == content
     assert "--request-file" in sandbox.calls[-1][0]
+
+
+class ArgLimitedApi:
+    """Render's exec API reduced to what matters here: it runs the command as one argument, which Linux refuses past
+    128 KiB (MAX_ARG_STRLEN), and otherwise runs it on the local sandbox."""
+
+    def __init__(self, local: LocalSandbox) -> None:
+        self.local = local
+        self.sizes: list[int] = []
+
+    def exec(self, sandbox_id: str, command: str) -> AsyncIterator[SandboxExecEvent]:
+        self.sizes.append(len(command.encode()))
+
+        async def stream() -> AsyncIterator[SandboxExecEvent]:
+            if len(command.encode()) > 128 * 1024:
+                yield SandboxExecOutput("stderr", "bash: Argument list too long")
+                yield SandboxExecExit(126)
+                return
+            result = await self.local.exec(command)
+            yield SandboxExecOutput("stdout", result.stdout)
+            yield SandboxExecOutput("stderr", result.stderr)
+            yield SandboxExecExit(result.exit_code)
+
+        return stream()
+
+
+async def test_a_quoted_legacy_command_over_the_argument_limit_is_staged(repo: Path) -> None:
+    api = ArgLimitedApi(LocalSandbox(repo))
+    sandbox = RenderSandbox(LocalSandbox.id, SandboxClient(cast(SandboxApi, api)))
+    # Quotes grow ~40x through the legacy path's three layers of shell quoting, so this ~43 KB argv is ~300 KB once
+    # RenderSandbox has wrapped it.
+    content = "print('hello', 'world')\n" * 1_700
+    assert len(json.dumps([SANDBOX_PYTHON, "-I", FILEOPS, content])) < INLINE_ARGV_BYTES
+    await SandboxFiles(Workspace(SandboxWorkspace(sandbox)), str(repo)).request("write", path="big.py", content=content)
+    assert (repo / "big.py").read_text() == content
+    assert max(api.sizes) <= MAX_COMMAND_BYTES
 
 
 @pytest.mark.parametrize("kind", BACKENDS)

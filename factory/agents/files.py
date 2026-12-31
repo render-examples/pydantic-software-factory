@@ -11,8 +11,8 @@ from pydantic_ai.workspaces import CommandResult, Workspace
 from factory.sandbox import APP_DIR, RUNNER_TMP, SANDBOX_PYTHON
 
 FILEOPS = f"{APP_DIR}/fileops.py"
-# One threshold for both backends: under the legacy shell quoting limit and well under the harness's
-# ~126 KB launch limit, which also carries ~12 KB of supervisor source.
+# A cheap pre-check, not the real limit: each backend quotes and wraps the argv further (the legacy path shell-quotes
+# it three times) and raises ValueError when the final command is too long, and then the request is staged.
 INLINE_ARGV_BYTES = 64 * 1024
 STAGE_CHUNK_BYTES = 48 * 1024
 TIMEOUT_SECONDS = 30

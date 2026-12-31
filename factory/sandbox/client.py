@@ -30,6 +30,9 @@ from factory.sandbox.types import APP_DIR, ExecResult
 
 _T = TypeVar("_T")
 _OUTPUT_LIMIT = 256 * 1024
+# Render runs an exec command as one argument, and Linux caps a single argument at 128 KiB (MAX_ARG_STRLEN). Refusing
+# a longer command here, after every quoting and wrapping layer, lets callers such as SandboxFiles fall back to staging.
+MAX_COMMAND_BYTES = 126_000
 _STATUS_RE = re.compile(r"\bstatus\s+(\d{3})\b")
 
 
@@ -204,6 +207,9 @@ class SandboxClient:
         timeout_seconds: float | None = None,
     ) -> ExecResult:
         timeout = timeout_seconds if timeout_seconds is not None else self.timings.control_timeout_seconds
+        size = len(command.encode())
+        if size > MAX_COMMAND_BYTES:
+            raise ValueError(f"exec command is {size} bytes, over the {MAX_COMMAND_BYTES}-byte argument limit")
 
         async def collect() -> ExecResult:
             stdout = _OutputTail()
