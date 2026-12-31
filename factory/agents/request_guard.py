@@ -28,6 +28,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai_harness import SpendLimits
 from pydantic_ai_harness.spend_limits import SpendLimitExceeded
 
+from factory.agents.errors import SPEND_REFUSED
 from factory.agents.grants import GrantSigner, SandboxGrantError
 from factory.agents.tools import AgentDeps
 
@@ -51,7 +52,7 @@ class RequestGuard(AbstractCapability[AgentDeps]):
         grant = self.signer.verify(deps.grant, repo=deps.repo, agent_id=self.agent_id)
         typed: RunContext[AgentDeps] = ctx
         if self.spend is not None and await self.spend.exhausted(typed):
-            raise SpendLimitExceeded(f"a spend budget for run {grant.run_id} is exhausted")
+            raise SpendLimitExceeded(f"{SPEND_REFUSED}: a spend budget for run {grant.run_id} is exhausted")
         return typed
 
 

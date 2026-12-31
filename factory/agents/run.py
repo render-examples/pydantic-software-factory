@@ -13,7 +13,7 @@ from pydantic_ai_harness.spend_limits import SpendLimitExceeded
 
 from factory.agents.backends import SandboxBackend, backend_for
 from factory.agents.definition import AgentDefinition
-from factory.agents.errors import AgentError
+from factory.agents.errors import SPEND_REFUSED, AgentError
 from factory.agents.grants import SandboxGrant
 from factory.agents.registry import get_agent
 from factory.agents.tools import AgentDeps
@@ -64,7 +64,9 @@ async def run_agent(
     except SpendLimitExceeded as error:
         raise AgentError(definition.id, "spend_limit", str(error)) from error
     except UsageLimitExceeded as error:
-        raise AgentError(definition.id, "max_turns", str(error)) from error
+        # A guard's spend refusal inside a chained model request crosses the task boundary as this base class.
+        code = "spend_limit" if SPEND_REFUSED in str(error) else "max_turns"
+        raise AgentError(definition.id, code, str(error)) from error
     except RunTimedOut as error:
         raise AgentError(definition.id, "timeout", str(error)) from error
     except UnexpectedModelBehavior as error:

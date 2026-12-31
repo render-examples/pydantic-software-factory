@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -48,11 +48,20 @@ class Clock:
 
 
 class FakeTaskContext:
-    """Runs a chained task's registered function in-process, JSON round-tripping its input and result."""
+    """Runs a chained task's registered function in-process, JSON round-tripping its input and result.
 
-    def __init__(self, log: list[tuple[str, list[Any]]], run_id: str = "trn-root") -> None:
+    `before`, when set, is awaited with each chained task's name just before that task runs.
+    """
+
+    def __init__(
+        self,
+        log: list[tuple[str, list[Any]]],
+        run_id: str = "trn-root",
+        before: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
         self._log = log
         self._metadata = TaskRunMetadata(task_run_id=run_id, root_task_run_id="trn-root")
+        self.before = before
 
     @property
     def metadata(self) -> TaskRunMetadata:
@@ -62,7 +71,9 @@ class FakeTaskContext:
         assert not kwargs
         wire = json.loads(json.dumps(list(args)))
         self._log.append((task.name, copy.deepcopy(wire)))
-        child = FakeTaskContext(self._log, run_id=f"trn-{len(self._log)}")
+        if self.before is not None:
+            await self.before(task.name)
+        child = FakeTaskContext(self._log, run_id=f"trn-{len(self._log)}", before=self.before)
         return json.loads(json.dumps(await task.func(child, *wire)))  # type: ignore[arg-type]
 
 
@@ -312,6 +323,28 @@ async def test_a_spend_limit_in_the_parent_still_maps_to_the_agent_error(tmp_pat
     with pytest.raises(AgentError) as raised:
         await harness.run(TRIAGE, "triage")
     assert raised.value.code == "spend_limit"
+
+
+async def test_a_spend_refusal_inside_a_chained_model_request_maps_to_the_agent_error(tmp_path: Path) -> None:
+    OUTPUTS["submit"] = TRIAGE_OUTPUT
+    harness = Harness(tmp_path, {"triage": scripted([("list_files", {"path": "src"})], TRIAGE_OUTPUT)})
+    from pydantic_ai_harness.spend_limits import SpendEntry
+
+    await harness.run(TRIAGE, "triage")
+    [accrued, *_] = harness.chained("__capability__spend_limits.accrue")
+    entry = accrued[0]["payload"]["arguments"]["entries"][0]
+
+    # The budget runs out after the entry task's own check and before the chained request's guard reads it.
+    async def spend_it(name: str) -> None:
+        if name.endswith("__model.request"):
+            await harness.store.add_many([SpendEntry(key=entry["key"], usd=Decimal(10_000), tokens=0)])
+
+    harness.root.before = spend_it
+    models = len(harness.model_calls)
+    with pytest.raises(AgentError) as raised:
+        await harness.run(TRIAGE, "triage")
+    assert raised.value.code == "spend_limit"
+    assert len(harness.model_calls) == models
 
 
 def test_grants_bind_repository_agent_sandbox_run_and_expiry() -> None:

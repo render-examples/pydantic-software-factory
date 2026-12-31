@@ -121,6 +121,8 @@ Not enforced:
   Render limits chained runs to 1000 per minute per workspace, and the harness doesn't retry Render API 429s. Each
   chained spend operation opens its own Postgres pool.
 - **Errors.** An error inside a chained task comes back with its class only when it is one of Pydantic AI's
-  non-retryable errors; a spend refusal raised inside a chained model request returns as `UsageLimitExceeded`.
+  non-retryable errors. A spend refusal raised inside a chained model request returns as `UsageLimitExceeded`; its
+  message starts with a fixed marker (`SPEND_REFUSED` in `factory/agents/errors.py`), so the run still fails with
+  `spend_limit`.
 - **Task size.** Each model request carries the message history, limited by Render to 4 MB of arguments.
   `ClearToolResults` keeps it well below that.
