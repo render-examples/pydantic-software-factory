@@ -259,7 +259,8 @@ def test_doctor_checks_that_the_gateway_key_cannot_read_task_state() -> None:
 
     shared = _gateway_key_scope_check({})
     assert (shared.ok, shared.required) == (False, False)
-    assert "shares the Workflows key" in shared.detail
+    assert "couldn't check" in shared.detail
+    assert "RENDER_GATEWAY_API_KEY isn't set" in shared.detail
     env = {"RENDER_GATEWAY_API_KEY": "rnd_gateway", "RENDER_WORKSPACE_ID": "tea-1"}
     assert _gateway_key_scope_check(env, lambda key, workspace: 403).ok
     broad = _gateway_key_scope_check(env, lambda key, workspace: 200)

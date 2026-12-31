@@ -111,8 +111,9 @@ def _gateway_key_scope_check(environment: dict[str, str], probe: Callable[[str, 
         return Check(
             name,
             False,
-            f"{GATEWAY_KEY_SOURCE} not set: the gateway shares the Workflows key, which can read task state; "
-            "see docs/configuration.md#render-api-keys",
+            f"couldn't check: {GATEWAY_KEY_SOURCE} isn't set in .env or the environment, and doctor only probes a "
+            "key it holds. If the gateway uses the Workflows key, it can read task state; see "
+            "docs/configuration.md#render-api-keys",
             required=False,
         )
     try:
