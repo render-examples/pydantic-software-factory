@@ -119,8 +119,12 @@ Not enforced:
   `factory.trace_id` as baggage, so you can join the traces on them. Restoring the parent trace in chained tasks is a
   follow-up.
 - **Latency and cost.** One task run (and instance) per model request, tool call, workspace call and spend operation.
-  Render limits chained runs to 1000 per minute per workspace, and the harness doesn't retry Render API 429s. Each
-  chained spend operation opens its own Postgres pool.
+  Each chained task builds a fresh harness sandbox backend, so every command in a chained `shell.call_tool` or
+  `workspace.call` costs a sandbox status read, a working-directory probe (run as root) and the exec itself, on top
+  of the task run's own start-up. Render limits chained runs to 1000 per minute per workspace, and the harness doesn't
+  retry Render API 429s, so a burst over a Render API rate limit fails the command instead of waiting. Each chained
+  spend operation and model task opens its own Postgres pool (see
+  [Connection budget](configuration.md#database)).
 - **Errors.** An error inside a chained task comes back with its class only when it is one of Pydantic AI's
   non-retryable errors. A spend refusal raised inside a chained model request returns as `UsageLimitExceeded`; its
   message starts with a fixed marker (`SPEND_REFUSED` in `factory/agents/errors.py`), so the run still fails with

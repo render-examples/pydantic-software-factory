@@ -124,6 +124,14 @@ above.
 to 3. Keep the total within the plan's connection limit; move to a larger plan, or lower the Workflows pool, before
 raising Workflows concurrency.
 
+Under `FACTORY_EXECUTION=harness-workflows`, chained tasks are task processes too, each with its own pool: every spend
+operation (`<agent>__capability__spend_limits.{now,read,accrue}`, at least two per model request) and every
+`<agent>__model.*` task, whose guard reads the budgets. An agent run waits on one chained task at a time, and each
+usually holds one connection while it runs (its pool can grow to 3), so count one to three connections per running
+agent on top of the entry tasks' pools. Watch the database's active connections when you first switch, and lower
+Workflows concurrency or move to a larger plan before the total nears the limit (see
+[Execution modes](execution-modes.md#consequences)).
+
 ## Spend budgets
 
 Pydantic AI Harness's `SpendLimits` prices every model response and refuses the next request once a budget is spent.
