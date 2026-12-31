@@ -87,8 +87,9 @@ Pydantic AI and HTTP span under a run can be found from the Render Dashboard.
 
 The trace shows the gateway's decision; each run's progress and outcome; sandbox restores; every agent run, model
 request (with tokens and cost), and tool call; the Sandbox API, GitHub, and Anthropic requests underneath them; each
-verify command; and publishing. Traces are a view like the status comment: nothing reads them back to decide anything. With
-`FACTORY_EXECUTION=harness-workflows`, spans from chained tasks land in separate traces, joined on `factory.run_id`.
+verify command; and publishing. Traces are a view like the status comment: nothing reads them back to decide anything.
+With `FACTORY_EXECUTION=harness-workflows`, spans from chained tasks land in separate traces, joined on
+`factory.run_id` (see [Execution modes](execution-modes.md#consequences)).
 
 ## Security boundaries
 
