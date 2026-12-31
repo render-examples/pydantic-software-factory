@@ -133,8 +133,8 @@ class LocalRenderBackend(RenderSandboxBackend):
 
 
 class LocalFactorySandbox(FactorySandbox):
-    def __init__(self, local: LocalSandbox, signer: GrantSigner | None = None) -> None:
-        super().__init__(signer=signer)
+    def __init__(self, local: LocalSandbox, signer: GrantSigner | None = None, agent_id: str | None = None) -> None:
+        super().__init__(signer=signer, agent_id=agent_id)
         self.local = local
         self.attached: list[LocalRenderBackend] = []
 

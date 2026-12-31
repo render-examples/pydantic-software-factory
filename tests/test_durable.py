@@ -6,12 +6,14 @@ from __future__ import annotations
 import copy
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from pydantic_ai import RunContext
+from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RunUsage
@@ -21,7 +23,8 @@ from render.workflows import TaskDefinition
 from render.workflows.context import TaskRunMetadata
 
 from factory.agents.errors import AgentError
-from factory.agents.grants import GrantSigner, SandboxGrant, SandboxGrantError
+from factory.agents.grants import GrantSigner, SandboxGrantError
+from factory.agents.harness_sandbox import FactorySandbox
 from factory.agents.registry import IMPLEMENTER, TRIAGE
 from factory.agents.run import run_agent
 from factory.agents.tools import AgentDeps
@@ -87,8 +90,8 @@ class Harness:
 
             return FunctionModel(respond)
 
-        def sandbox(signer: GrantSigner) -> LocalFactorySandbox:
-            made = LocalFactorySandbox(self.local, signer)
+        def sandbox(signer: GrantSigner, agent_id: str) -> LocalFactorySandbox:
+            made = LocalFactorySandbox(self.local, signer, agent_id)
             self.sandboxes.append(made)
             return made
 
@@ -152,15 +155,27 @@ async def test_model_requests_shell_and_file_writes_chain_while_reads_stay_in_th
     assert len(harness.chained("__model.request")) == 4
     deps = harness.chained("__model.request")[0][0]["payload"]["run_context"]["deps"]
     assert deps["repo"] == "acme/repo"
+    assert deps["grant"]["agent_id"] == "implementer"
     assert deps["grant"]["sandbox_id"] == harness.local.id
     assert deps["grant"]["run_id"] == "trn-root"
     metadata = harness.chained("__model.request")[0][0]["payload"]["run_context"]["context"]["metadata"]
     assert metadata["factory.run_id"] == "trn-root"
 
 
+def _replayable(harness: Harness, suffix: str, agent_id: str = "implementer") -> list[Any]:
+    """A copy of the first recorded arguments of `<agent_id><suffix>`, ready to start that task directly.
+
+    The agents never count tokens, so `__model.count_tokens` replays a model request's arguments, which it shares.
+    """
+    source = "__model.request" if suffix == "__model.count_tokens" else suffix
+    [args, *_] = [args for name, args in harness.log if name == f"{agent_id}{source}"]
+    replay = copy.deepcopy(args)
+    replay[0]["operation"] = f"{agent_id}{suffix}"
+    return replay
+
+
 def _tampered(harness: Harness, suffix: str, change: Callable[[dict[str, Any]], None]) -> list[Any]:
-    [args, *_] = harness.chained(suffix)
-    forged = copy.deepcopy(args)
+    forged = _replayable(harness, suffix)
     change(forged[0]["payload"]["run_context"]["deps"])
     return forged
 
@@ -181,8 +196,20 @@ def _other_repo(deps: dict[str, Any]) -> None:
     deps["repo"] = "acme/other"
 
 
-@pytest.mark.parametrize("change", [_drop, _bad_signature, _sign_other_sandbox, _other_repo])
-@pytest.mark.parametrize("suffix", ["__model.request", "__function_toolset__shell.call_tool"])
+def _relabel(deps: dict[str, Any]) -> None:
+    deps["grant"]["agent_id"] = "triage"
+
+
+CHAINED = [
+    "__model.request",
+    "__model.count_tokens",
+    "__function_toolset__shell.call_tool",
+    "__function_toolset__files.call_tool",
+]
+
+
+@pytest.mark.parametrize("change", [_drop, _bad_signature, _sign_other_sandbox, _other_repo, _relabel])
+@pytest.mark.parametrize("suffix", CHAINED)
 async def test_a_directly_started_task_with_a_forged_grant_is_refused(
     harness: Harness, suffix: str, change: Callable[[dict[str, Any]], None]
 ) -> None:
@@ -196,13 +223,39 @@ async def test_a_directly_started_task_with_a_forged_grant_is_refused(
     assert len(harness.local.calls) == commands
 
 
-@pytest.mark.parametrize("suffix", ["__model.request", "__function_toolset__shell.call_tool"])
+def _relabelled_as_implementer(deps: dict[str, Any]) -> dict[str, Any]:
+    deps["grant"]["agent_id"] = "implementer"
+    return deps
+
+
+@pytest.mark.parametrize("relabel", [False, True])
+@pytest.mark.parametrize("suffix", [*CHAINED, "__capability__workspace.call", "__capability__spend_limits.accrue"])
+async def test_a_read_only_agents_grant_is_refused_by_the_implementers_tasks(
+    harness: Harness, suffix: str, relabel: bool
+) -> None:
+    await harness.run(TRIAGE, "triage")
+    [triage_request, *_] = harness.chained("triage__model.request")
+    triage_deps = triage_request[0]["payload"]["run_context"]["deps"]
+    assert triage_deps["grant"]["agent_id"] == "triage"
+    await harness.run(IMPLEMENTER, "implement")
+    replay = _replayable(harness, suffix)
+    replay[0]["payload"]["run_context"]["deps"] = (
+        _relabelled_as_implementer(copy.deepcopy(triage_deps)) if relabel else copy.deepcopy(triage_deps)
+    )
+    models, commands = len(harness.model_calls), len(harness.local.calls)
+    outcome = await registered(harness.app, f"implementer{suffix}")(harness.root, *replay)
+    assert outcome["status"] == "error"
+    assert ("signature is invalid" if relabel else "for another agent") in json.dumps(outcome)
+    assert (len(harness.model_calls), len(harness.local.calls)) == (models, commands)
+
+
+@pytest.mark.parametrize("suffix", CHAINED)
 async def test_a_replayed_task_is_refused_once_its_grant_expires(harness: Harness, suffix: str) -> None:
     await harness.run(IMPLEMENTER, "implement")
-    [args, *_] = harness.chained(suffix)
+    args = _replayable(harness, suffix)
     harness.clock.now += 3601
     models, commands = len(harness.model_calls), len(harness.local.calls)
-    outcome = await registered(harness.app, f"implementer{suffix}")(harness.root, *copy.deepcopy(args))
+    outcome = await registered(harness.app, f"implementer{suffix}")(harness.root, *args)
     assert outcome["status"] == "error"
     assert "expired" in json.dumps(outcome)
     assert (len(harness.model_calls), len(harness.local.calls)) == (models, commands)
@@ -227,7 +280,9 @@ async def test_a_replayed_model_request_is_refused_once_a_budget_is_spent(harnes
 async def test_the_sandbox_workspace_rechecks_the_grant_before_every_operation(harness: Harness) -> None:
     await harness.run(IMPLEMENTER, "implement")
     sandbox = harness.sandboxes[-1]
-    grant = harness.durable.grant(repo=EVENT_IDS.repo, sandbox_id=harness.local.id, run_id=EVENT_IDS.run_id)
+    grant = harness.durable.grant(
+        agent_id=IMPLEMENTER.id, repo=EVENT_IDS.repo, sandbox_id=harness.local.id, run_id=EVENT_IDS.run_id
+    )
     ctx = RunContext(deps=AgentDeps(repo=EVENT_IDS.repo, grant=grant), model=FunctionModel(_unused), usage=RunUsage())
     workspace = sandbox.get_workspace(ctx, ref=WorkspaceRef(provider="render", id=harness.local.id))
     assert isinstance(workspace, Workspace)
@@ -259,32 +314,44 @@ async def test_a_spend_limit_in_the_parent_still_maps_to_the_agent_error(tmp_pat
     assert raised.value.code == "spend_limit"
 
 
-def test_grants_bind_repository_sandbox_run_and_expiry() -> None:
+def test_grants_bind_repository_agent_sandbox_run_and_expiry() -> None:
     clock = Clock()
     signer = GrantSigner(KEY, clock=clock)
-    grant = signer.sign(repo="acme/repo", sandbox_id="sbx-1", run_id="trn-1", ttl_seconds=60)
-    assert signer.verify(grant, repo="acme/repo", sandbox_id="sbx-1") == grant
+    grant = signer.sign(repo="acme/repo", agent_id="triage", sandbox_id="sbx-1", run_id="trn-1", ttl_seconds=60)
+    assert signer.verify(grant, repo="acme/repo", agent_id="triage", sandbox_id="sbx-1") == grant
     for forged in (
-        SandboxGrant("sbx-2", grant.run_id, grant.expires_at, grant.signature),
-        SandboxGrant(grant.sandbox_id, "trn-2", grant.expires_at, grant.signature),
-        SandboxGrant(grant.sandbox_id, grant.run_id, grant.expires_at + 3600, grant.signature),
-        SandboxGrant(grant.sandbox_id, grant.run_id, grant.expires_at, grant.signature.upper()),
+        replace(grant, agent_id="implementer"),
+        replace(grant, sandbox_id="sbx-2"),
+        replace(grant, run_id="trn-2"),
+        replace(grant, expires_at=grant.expires_at + 3600),
+        replace(grant, signature=grant.signature.upper()),
     ):
         with pytest.raises(SandboxGrantError, match="signature"):
-            signer.verify(forged, repo="acme/repo")
+            signer.verify(forged, repo="acme/repo", agent_id=forged.agent_id)
     with pytest.raises(SandboxGrantError, match="signature"):
-        signer.verify(grant, repo="acme/other")
+        signer.verify(grant, repo="acme/other", agent_id="triage")
+    with pytest.raises(SandboxGrantError, match="another agent"):
+        signer.verify(grant, repo="acme/repo", agent_id="implementer")
+    with pytest.raises(SandboxGrantError, match="another agent"):
+        signer.verify(grant, repo="acme/repo", agent_id="")
     with pytest.raises(SandboxGrantError, match="another sandbox"):
-        signer.verify(grant, repo="acme/repo", sandbox_id="sbx-2")
+        signer.verify(grant, repo="acme/repo", agent_id="triage", sandbox_id="sbx-2")
     with pytest.raises(SandboxGrantError, match="no sandbox grant"):
-        signer.verify(None, repo="acme/repo")
+        signer.verify(None, repo="acme/repo", agent_id="triage")
     with pytest.raises(SandboxGrantError, match="signature"):
-        GrantSigner(b"x" * 32, clock=clock).verify(grant, repo="acme/repo")
+        GrantSigner(b"x" * 32, clock=clock).verify(grant, repo="acme/repo", agent_id="triage")
     clock.now += 60
     with pytest.raises(SandboxGrantError, match="expired"):
-        signer.verify(grant, repo="acme/repo")
+        signer.verify(grant, repo="acme/repo", agent_id="triage")
     with pytest.raises(ValueError, match="32 bytes"):
         GrantSigner(b"short")
+    with pytest.raises(ValueError, match="agent ID"):
+        signer.sign(repo="acme/repo", agent_id="", sandbox_id="sbx-1", run_id="trn-1", ttl_seconds=60)
+
+
+def test_a_grant_checking_sandbox_needs_an_agent() -> None:
+    with pytest.raises(UserError, match="agent_id"):
+        FactorySandbox(signer=GrantSigner(KEY))
 
 
 def test_the_signing_key_comes_from_the_workflow_environment_only() -> None:

@@ -34,15 +34,16 @@ TOOL_OPTIONS = Options(retry=Retry(max_retries=0, wait_duration_ms=1_000), timeo
 CAPABILITY_OPTIONS = Options(retry=Retry(max_retries=1, wait_duration_ms=2_000), timeout_seconds=120)
 
 
-def verified_deps_type(signer: GrantSigner) -> Any:
-    """`AgentDeps` that only validate with a grant signed for their repository.
+def verified_deps_type(signer: GrantSigner, agent_id: str) -> Any:
+    """`AgentDeps` that only validate with a grant signed for their repository and for agent `agent_id`.
 
-    Every chained task (model request, tool call, workspace call, spend operation) decodes the run's deps with this
-    type before it runs, so one started directly without a valid grant fails as an invalid request.
+    Every chained task of that agent (model request, tool call, workspace call, spend operation) decodes the run's
+    deps with this type before it runs, so one started directly without a valid grant for that agent, such as a
+    read-only agent's grant replayed into the Implementer's shell task, fails as an invalid request.
     """
 
     def verified(deps: AgentDeps) -> AgentDeps:
-        signer.verify(deps.grant, repo=deps.repo)
+        signer.verify(deps.grant, repo=deps.repo, agent_id=agent_id)
         return deps
 
     return Annotated[AgentDeps, AfterValidator(verified)]
@@ -61,15 +62,15 @@ class RenderWorkflowsAgents:
         grant_ttl_seconds: int,
         models: Mapping[str, Model | str] | None = None,
         definitions: tuple[AgentDefinition, ...] = AGENTS,
-        sandbox: Callable[[GrantSigner], FactorySandbox] | None = None,
+        sandbox: Callable[[GrantSigner, str], FactorySandbox] | None = None,
     ) -> None:
         self._signer = signer
         self._ttl = grant_ttl_seconds
         self.workflows: dict[str, RenderWorkflows[AgentDeps]] = {}
         self.agents: dict[str, Agent[AgentDeps, BaseModel]] = {}
-        deps_type = cast(type[AgentDeps], verified_deps_type(signer))
         for definition in definitions:
             limits = spend_limits(spend, store)
+            deps_type = cast(type[AgentDeps], verified_deps_type(signer, definition.id))
             workflows = RenderWorkflows[AgentDeps](
                 app,
                 name=definition.id,
@@ -79,9 +80,13 @@ class RenderWorkflowsAgents:
                 capability_options=CAPABILITY_OPTIONS,
             )
             extra = (
-                sandbox(signer) if sandbox is not None else FactorySandbox(signer=signer),
+                (
+                    sandbox(signer, definition.id)
+                    if sandbox is not None
+                    else FactorySandbox(signer=signer, agent_id=definition.id)
+                ),
                 *((limits,) if limits is not None else ()),
-                RequestGuard(signer=signer, spend=limits),
+                RequestGuard(signer=signer, agent_id=definition.id, spend=limits),
                 workflows,
             )
             model = (models or {}).get(definition.id)
@@ -91,8 +96,13 @@ class RenderWorkflowsAgents:
     def agent(self, agent_id: str) -> Agent[AgentDeps, BaseModel]:
         return self.agents[agent_id]
 
-    def grant(self, *, repo: str, sandbox_id: str, run_id: str) -> SandboxGrant:
-        return self._signer.sign(repo=repo, sandbox_id=sandbox_id, run_id=run_id, ttl_seconds=self._ttl)
+    def grant(self, *, agent_id: str, repo: str, sandbox_id: str, run_id: str) -> SandboxGrant:
+        """A grant for one run of agent `agent_id`; only that agent's chained tasks accept it."""
+        if agent_id not in self.agents:
+            raise ValueError(f"no durable agent {agent_id!r}")
+        return self._signer.sign(
+            repo=repo, agent_id=agent_id, sandbox_id=sandbox_id, run_id=run_id, ttl_seconds=self._ttl
+        )
 
     @contextmanager
     def activate(self, ctx: TaskContext) -> Generator[None]:

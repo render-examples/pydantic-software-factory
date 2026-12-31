@@ -28,7 +28,7 @@ class DurableAgents(Protocol):
 
     def agent(self, agent_id: str) -> Agent[AgentDeps, BaseModel]: ...
 
-    def grant(self, *, repo: str, sandbox_id: str, run_id: str) -> SandboxGrant: ...
+    def grant(self, *, agent_id: str, repo: str, sandbox_id: str, run_id: str) -> SandboxGrant: ...
 
 
 async def run_agent(
@@ -126,7 +126,7 @@ def _durable_run(
 ) -> _PreparedRun:
     if model is not None or spend is not None or backend is not None:
         raise ValueError("durable agents are built at import with their model, spend limits and sandbox")
-    grant = durable.grant(repo=event_ids.repo, sandbox_id=sandbox.id, run_id=event_ids.run_id)
+    grant = durable.grant(agent_id=definition.id, repo=event_ids.repo, sandbox_id=sandbox.id, run_id=event_ids.run_id)
     return _PreparedRun(
         durable.agent(definition.id),
         AgentDeps(repo=event_ids.repo, grant=grant),

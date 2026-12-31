@@ -89,14 +89,15 @@ Anyone whose Render API key can trigger task runs in the workspace can start the
 arguments of their choosing. Render's scoped API keys grant "Run workflow tasks" per workspace; they can't be limited to
 a workflow or a task (see [Render API keys](configuration.md#render-api-keys)). So the factory enforces this in code:
 
-- **Signed sandbox grants.** Each agent run gets a grant in its JSON deps: an HMAC-SHA256 over the repository, sandbox
-  ID, run ID and expiry (the sandbox lifetime, `sandbox.timeout_seconds`) keyed with `FACTORY_SANDBOX_SIGNING_KEY`.
-  Every chained task decodes the deps through a type that verifies the grant, so a task started without a valid one
-  fails as an invalid request before it runs. `FactorySandbox` checks the grant against the sandbox ref at attach, and
-  `RunnerWorkspace` again before every command, which every file operation is built from (constant-time compare,
-  expiry), failing closed.
-- **Model requests.** A guard wraps the model inside `<agent>__model.request`: without a valid grant, or with a spend
-  budget already exhausted, the provider is never called.
+- **Signed sandbox grants.** Each agent run gets a grant in its JSON deps: an HMAC-SHA256 over the repository, agent
+  ID, sandbox ID, run ID and expiry (the sandbox lifetime, `sandbox.timeout_seconds`) keyed with
+  `FACTORY_SANDBOX_SIGNING_KEY`. Each agent's chained tasks decode the deps through a type that verifies the grant was
+  signed for that agent, so a task started without a valid one, or with another agent's (a read-only agent's grant
+  replayed into `implementer__function_toolset__shell.call_tool`), fails as an invalid request before it runs.
+  `FactorySandbox` checks the grant against the agent and the sandbox ref at attach, and `RunnerWorkspace` again before
+  every command, which every file operation is built from (constant-time compare, expiry), failing closed.
+- **Model requests.** A guard wraps the model inside `<agent>__model.request`: without a valid grant for that agent, or
+  with a spend budget already exhausted, the provider is never called.
 - **Least-privilege gateway key.** Give the gateway its own key (`RENDER_GATEWAY_API_KEY` in `.env`) with only "Run
   workflow tasks", so it can't read task-run inputs, which is where grants live. `doctor --remote` checks this.
 

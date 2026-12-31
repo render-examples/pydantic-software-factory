@@ -86,7 +86,9 @@ class FactorySandbox(RenderSandbox[AgentDeps]):
     working_dir: str | None = REPO_DIR
     authority: Authority = "none"
     signer: GrantSigner | None = field(default=None, repr=False)
-    """Set under the workflows runtime: every attach and operation needs a grant signed for this sandbox."""
+    """Set under the workflows runtime: every attach and operation needs a grant signed for this agent and sandbox."""
+    agent_id: str | None = None
+    """The agent whose grants this capability accepts; required with `signer`."""
 
     def __post_init__(self) -> None:
         if self.allow_internet_access or self.env or self.desktop or self.working_dir != REPO_DIR:
@@ -94,6 +96,8 @@ class FactorySandbox(RenderSandbox[AgentDeps]):
                 "FactorySandbox only attaches to factory sandboxes: no internet access, env, desktop or working_dir "
                 "options"
             )
+        if self.signer is not None and not self.agent_id:
+            raise UserError("a FactorySandbox that checks grants needs the agent_id they must be signed for")
         super().__post_init__()
 
     def get_workspace(self, ctx: RunContext[AgentDeps], *, ref: WorkspaceRef | None) -> WorkspaceBackend | None:
@@ -106,11 +110,12 @@ class FactorySandbox(RenderSandbox[AgentDeps]):
         return AuthorityWorkspace(workspace, authority=self.authority, path_authority=self.path_authority)
 
     def _grant_guard(self, deps: AgentDeps, sandbox_id: str) -> Guard:
-        signer = self.signer
+        signer, agent_id = self.signer, self.agent_id
         if signer is None:
             return _allow
+        assert agent_id is not None  # checked in __post_init__
 
         def guard() -> None:
-            signer.verify(deps.grant, repo=deps.repo, sandbox_id=sandbox_id)
+            signer.verify(deps.grant, repo=deps.repo, agent_id=agent_id, sandbox_id=sandbox_id)
 
         return guard

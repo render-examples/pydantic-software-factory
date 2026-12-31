@@ -34,7 +34,11 @@ from factory.agents.tools import AgentDeps
 
 @dataclass
 class RequestGuard(AbstractCapability[AgentDeps]):
+    """Refuses a chained model call whose run carries no valid grant for `agent_id`, or whose budgets are spent."""
+
     signer: GrantSigner = field(repr=False)
+    agent_id: str
+    """The agent whose grants this guard accepts."""
     spend: SpendLimits[AgentDeps] | None = None
 
     def get_wrapper_model(self, model: Model) -> Model | None:
@@ -44,7 +48,7 @@ class RequestGuard(AbstractCapability[AgentDeps]):
         if ctx is None or not isinstance(ctx.deps, AgentDeps):
             raise SandboxGrantError("a model request needs the factory run's context")
         deps = ctx.deps
-        grant = self.signer.verify(deps.grant, repo=deps.repo)
+        grant = self.signer.verify(deps.grant, repo=deps.repo, agent_id=self.agent_id)
         typed: RunContext[AgentDeps] = ctx
         if self.spend is not None and await self.spend.exhausted(typed):
             raise SpendLimitExceeded(f"a spend budget for run {grant.run_id} is exhausted")
